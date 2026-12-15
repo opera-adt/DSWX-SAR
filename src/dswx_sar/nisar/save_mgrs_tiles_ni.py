@@ -141,6 +141,45 @@ def find_overlapping_rtc_frames(
     return overlapped if overlapped else None
 
 
+def get_dswx_ni_name_prefix(mgrs_tile_id,
+                            date_str_id,
+                            processing_time,
+                            platform_str,
+                            resolution_str,
+                            product_version,
+                            include_processing_time=True):
+    """Build the DSWx-NI product file name prefix.
+
+    Parameters
+    ----------
+    mgrs_tile_id : str
+        MGRS tile ID (e.g., '11SLT')
+    date_str_id : str
+        Sensing start time (e.g., '20260101T000000Z')
+    processing_time : str
+        Processing time (e.g., '20261215T120000Z')
+    platform_str : str
+        Platform name
+    resolution_str : str
+        Output spacing in meters
+    product_version : str
+        Product version
+    include_processing_time : bool
+        If True, add the processing time after the sensing time.
+
+    Returns
+    -------
+    prefix : str
+        OPERA_L3_DSWx-NI_T{tile}_{sensing time}[_{processing time}]_
+        {platform}_{resolution}_v{version}
+    """
+    fields = [f'OPERA_L3_DSWx-NI_T{mgrs_tile_id}', date_str_id]
+    if include_processing_time:
+        fields.append(processing_time)
+    fields += [platform_str, resolution_str, f'v{product_version}']
+    return '_'.join(fields)
+
+
 def crop_and_save_mgrs_tile_spacing(
         source_tif_path,
         output_dir_path,
@@ -433,6 +472,11 @@ def run(cfg):
         product_path_group_cfg.output_imagery_compression
     output_imagery_nbits = product_path_group_cfg.output_imagery_nbits
     output_spacing = product_path_group_cfg.output_spacing
+    # If False, the processing time is removed from the output file names.
+    include_processing_time = getattr(
+        product_path_group_cfg, 'include_processing_time_in_filename', True)
+    if include_processing_time is None:
+        include_processing_time = True
 
     # Processing parameters
     processing_cfg = cfg.groups.processing
@@ -1280,10 +1324,14 @@ def run(cfg):
                     dswx_metadata_dict['ZERO_DOPPLER_START_TIME'],
                     "%Y-%m-%dT%H:%M:%SZ",
                 ).strftime("%Y%m%dT%H%M%SZ")
-                dswx_name_format_prefix = (f'OPERA_L3_DSWx-NI_T{mgrs_tile_id}_'
-                                           f'{date_str_id}_{processing_time}_'
-                                           f'{platform_str}_{resolution_str}_'
-                                           f'v{product_version}')
+                dswx_name_format_prefix = get_dswx_ni_name_prefix(
+                    mgrs_tile_id,
+                    date_str_id,
+                    processing_time,
+                    platform_str,
+                    resolution_str,
+                    product_version,
+                    include_processing_time=include_processing_time)
 
                 logger.info('Saving the file:')
                 logger.info(f'      {dswx_name_format_prefix}')

@@ -999,10 +999,20 @@ def metadata(cfg, gcov_paths):
     from dswx_sar.nisar.backscatter_coherence_contrast import requested, iv_enabled
     iv_method = ('backscatter_coherence_contrast' if requested(cfg) else
                  'dual_pol_ratio') if iv_enabled(cfg) else 'disabled'
+    # GUNW_INPUT_PROVIDED and GUNW_USED are written for every run, so that
+    # each WTR/BWTR/CONF/DIAG GeoTIFF records whether GUNW was used.
+    # GUNW_USED is True only if GUNW coherence actually changed this tile
+    # (fuzzy, landcover mask or BCC inundated vegetation).
+    gunw_provided = bool(getattr(cfg.groups.input_file_group,
+                                 'gunw_file_path', []))
     # GCOV-only run: do not add GUNW_COHERENCE_* keys to the product metadata.
-    if not getattr(cfg.groups.input_file_group, 'gunw_file_path', []):
-        return {'IV_METHOD': iv_method}
+    if not gunw_provided:
+        return {'IV_METHOD': iv_method,
+                'GUNW_INPUT_PROVIDED': False,
+                'GUNW_USED': False}
     result['IV_METHOD'] = iv_method
+    result['GUNW_INPUT_PROVIDED'] = True
+    result['GUNW_USED'] = False
     if not (enabled(cfg, 'fuzzy') or enabled(cfg, 'landcover_mask') or requested(cfg)):
         return result
     with open(_status_path(cfg)) as stream:
@@ -1022,6 +1032,7 @@ def metadata(cfg, gcov_paths):
         (any(item.get('filtered', False) for item in sources) or
          (sources and status.get('guided_filter_applied', False))))
     result.update({
+        'GUNW_USED': fuzzy or masking or bcc_used,
         'GUNW_COHERENCE_USED': fuzzy or masking or bcc_used,
         'GUNW_COHERENCE_BCC_IV_USED': bcc_used,
         'GUNW_COHERENCE_FUZZY_USED': fuzzy,

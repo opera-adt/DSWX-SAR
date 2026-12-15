@@ -93,6 +93,9 @@ runconfig:
             output_imagery_nbits: 32
             # output product spacing
             output_spacing: 30
+            # If True, the processing time is included in the output file
+            # names. If False, it is removed from the file names.
+            include_processing_time_in_filename: True
 
         browse_image_group:
             # Save a full-res Cloud-Optimized GEOTIFF DSWx-S1 browse image and

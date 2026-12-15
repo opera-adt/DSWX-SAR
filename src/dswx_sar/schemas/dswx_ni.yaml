@@ -97,6 +97,10 @@ runconfig:
             # DSWx-NI output spacing
             output_spacing: num(min=1, required=False)
 
+            # If True, the processing time is included in the output file
+            # names (default). If False, it is removed from the file names.
+            include_processing_time_in_filename: bool(required=False)
+
         browse_image_group:
             # Save a full-res Cloud-Optimized GEOTIFF DSWx-NI browse image and
             # a modified-resolution PNG of the browse image for DSWx-NI

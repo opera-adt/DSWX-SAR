@@ -114,7 +114,10 @@ def test_no_gunw_fallback(tmp_path, pols, expected, iv_switch):
     # Must return before opening a reference raster, HDF5 or stale status.
     gc.mosaic(cfg, 'nonexistent.tif')
     assert not gc.enabled(cfg, 'fuzzy')
-    assert not gc.metadata(cfg, [])['GUNW_COHERENCE_USED']
+    meta = gc.metadata(cfg, [])
+    assert meta['GUNW_INPUT_PROVIDED'] is False
+    assert meta['GUNW_USED'] is False
+    assert not any(key.startswith('GUNW_COHERENCE_') for key in meta)
 
 
 def test_gunw_matching_rejects_wrong_frame(tmp_path):
@@ -389,3 +392,24 @@ def test_gcov_without_product_type_is_classified_by_group(tmp_path):
         del src[gc.IDENTIFICATION + '/productType']
     gcov, gunw, matches = gc.split_inputs([a])
     assert (gcov, gunw, matches) == ([a], [], {})
+
+
+def test_metadata_gunw_provided_but_stages_disabled(tmp_path):
+    cfg = config(tmp_path, ('VV', 'VH'), method='dual_pol_ratio')
+    cfg.groups.input_file_group.gunw_file_path = ['gunw.h5']
+    cfg.groups.processing.gunw_coherence.fuzzy.enabled = False
+    cfg.groups.processing.gunw_coherence.landcover_mask.enabled = False
+    meta = gc.metadata(cfg, [])
+    assert meta['GUNW_INPUT_PROVIDED'] is True
+    assert meta['GUNW_USED'] is False
+
+
+@pytest.mark.parametrize('include,expected', [
+    (True, 'OPERA_L3_DSWx-NI_T11SLT_20260101T000000Z_20261215T120000Z_NISAR_30_v0.1'),
+    (False, 'OPERA_L3_DSWx-NI_T11SLT_20260101T000000Z_NISAR_30_v0.1'),
+])
+def test_dswx_ni_name_prefix_processing_time(include, expected):
+    from dswx_sar.nisar.save_mgrs_tiles_ni import get_dswx_ni_name_prefix
+    assert get_dswx_ni_name_prefix(
+        '11SLT', '20260101T000000Z', '20261215T120000Z', 'NISAR', '30', '0.1',
+        include_processing_time=include) == expected

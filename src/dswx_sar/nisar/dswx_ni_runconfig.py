@@ -13,7 +13,10 @@ from ruamel.yaml import YAML
 
 import dswx_sar
 from dswx_sar.common.read_h5_s3 import open_h5, file_exists
-from dswx_sar.nisar.gunw_coherence import split_inputs, coherence_filter_options
+from dswx_sar.nisar.gunw_coherence import (
+    split_inputs,
+    coherence_filter_options,
+)
 
 logger = logging.getLogger('dswx_sar')
 
@@ -197,6 +200,7 @@ def check_file_path(file_path: str) -> None:
     """
     if file_path.startswith('/vsis3/'):
         from dswx_sar.common._dswx_sar_util import check_gdal_raster_s3
+
         check_gdal_raster_s3(file_path, raise_error=True)
 
     elif file_path.startswith('s3://'):
@@ -231,8 +235,10 @@ def get_pol_rtc_hdf5(input_rtc, freq_group):
 
     with open_h5(input_rtc) as src:
         pols = src[path_pol][()]
-        pols = [pol.decode('utf-8') if isinstance(pol, bytes) else str(pol)
-                for pol in pols]
+        pols = [
+            pol.decode('utf-8') if isinstance(pol, bytes) else str(pol)
+            for pol in pols
+        ]
 
     return pols
 
@@ -729,7 +735,6 @@ def check_polarizations(pol_list, valid_input_info, DSWX_NI_PROC_POL_DICT):
             'Unable to identify polarization mode from input frames.'
         )
 
-  
     return co_pol_list, cross_pol_list, sorted_pol_list, pol_mode
 
 
@@ -881,7 +886,9 @@ class RunConfig:
 
         # Downstream GCOV readers must never receive a GUNW path. The mixed
         # YAML list is split once, including in standalone workflow commands.
-        gcov_files, gunw_files, gunw_matches = split_inputs(input_group['input_file_path'])
+        gcov_files, gunw_files, gunw_matches = split_inputs(
+            input_group['input_file_path']
+        )
         input_group['input_file_path'] = gcov_files
         input_group['gunw_file_path'] = gunw_files
 
@@ -895,16 +902,30 @@ class RunConfig:
             ancillary.algorithm_parameters,
             f'algorithm_parameter_{sensor.lower()}')
 
-        coherence_cfg = algorithm_cfg['runconfig']['processing']['gunw_coherence']
-        if coherence_cfg['fuzzy']['member_min'] >= coherence_cfg['fuzzy']['member_max']:
-            raise ValueError('gunw_coherence.fuzzy.member_min must be less than member_max.')
+        coherence_cfg = algorithm_cfg['runconfig']['processing'][
+            'gunw_coherence'
+        ]
+        if (
+            coherence_cfg['fuzzy']['member_min']
+            >= coherence_cfg['fuzzy']['member_max']
+        ):
+            raise ValueError(
+                'gunw_coherence.fuzzy.member_min must be less than member_max.'
+            )
         coherence_filter_options(wrap_namespace(coherence_cfg))
-        iv_cfg = algorithm_cfg['runconfig']['processing']['inundated_vegetation']
-        if (iv_cfg.get('method') == 'backscatter_coherence_contrast'
-                and not gunw_files):
+        iv_cfg = algorithm_cfg['runconfig']['processing'][
+            'inundated_vegetation'
+        ]
+        if (
+            iv_cfg.get('method') == 'backscatter_coherence_contrast'
+            and not gunw_files
+        ):
             logger.warning(
-                'inundated_vegetation.method is backscatter_coherence_contrast '
-                'but no GUNW input was given; falling back to dual_pol_ratio.')
+                'inundated_vegetation.method is '
+                'backscatter_coherence_contrast '
+
+                'but no GUNW input was given; falling back to dual_pol_ratio.'
+            )
 
         # Check if input files have the requested polarizations and
         # sort the order of the polarizations.
@@ -957,18 +978,28 @@ class RunConfig:
             input_dir_list = new_input_list
 
         if not new_input_list:
-            raise ValueError('No GCOV frequencies satisfy mosaic_posting_thresh.')
+            raise ValueError(
+                'No GCOV frequencies satisfy mosaic_posting_thresh.'
+            )
 
         # Validate against the retained GCOV frames as well. A GUNW matching
         # only a discarded coarse-resolution frame is not usable evidence.
         retained = set(input_dir_list)
-        gunw_matches = {path: [gcov for gcov in matches if gcov in retained]
-                        for path, matches in gunw_matches.items()}
+        gunw_matches = {
+            path: [gcov for gcov in matches if gcov in retained]
+            for path, matches in gunw_matches.items()
+        }
         if any(not matches for matches in gunw_matches.values()):
-            raise ValueError('GUNW has no matching GCOV after mosaic_posting_thresh filtering.')
+            raise ValueError(
+                'GUNW has no matching GCOV after mosaic_posting_thresh '
+                'filtering.'
+
+            )
         sns.input_file_group.input_file_path = input_dir_list
         sns.input_file_group._gunw_matches = gunw_matches
-        sns.input_file_group._gunw_match_paths = tuple(sorted(set(input_dir_list + gunw_files)))
+        sns.input_file_group._gunw_match_paths = tuple(
+            sorted(set(input_dir_list + gunw_files))
+        )
 
         requested_pol = algorithm_cfg[
             'runconfig']['processing']['polarizations']

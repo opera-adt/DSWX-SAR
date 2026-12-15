@@ -28,18 +28,18 @@ from dswx_sar.common._dswx_sar_util import (
 logger = logging.getLogger('dswx_sar')
 
 
-
-
 class BimodalityMetrics:
     '''Estimate metrics for bimodality'''
 
-    def __init__(self,
-                 intensity_array,
-                 hist_min=-32,
-                 hist_max=-5,
-                 hist_num=200,
-                 gauss_dist_thres_bound=None,
-                 max_mean_separation=12.0):
+    def __init__(
+        self,
+        intensity_array,
+        hist_min=-32,
+        hist_max=-5,
+        hist_num=200,
+        gauss_dist_thres_bound=None,
+        max_mean_separation=12.0,
+    ):
         """Initialized BimodalityMetrics Class with intensity array
 
         Parameters
@@ -161,7 +161,6 @@ class BimodalityMetrics:
             self.enough_number = False
             self.expected = None
 
-
     def _fit_bimodal_deterministic(self, expected):
         """
         Deterministic multi-start bimodal Gaussian fitting.
@@ -247,34 +246,38 @@ class BimodalityMetrics:
 
                 # Physical validity guard.
                 fit_valid = (
-                    0.05 <= s1 <= 3.5 and
-                    0.05 <= s2 <= 3.5 and
-                    1e-4 <= a1 <= 0.50 and
-                    1e-4 <= a2 <= 0.50 and
-                    sep >= 0.3 and
-                    (
+                    0.05 <= s1 <= 3.5
+                    and 0.05 <= s2 <= 3.5
+                    and 1e-4 <= a1 <= 0.50
+                    and 1e-4 <= a2 <= 0.50
+                    and sep >= 0.3
+                    and (
                         self.max_mean_separation is None
                         or sep <= self.max_mean_separation
                     )
                 )
 
                 if not fit_valid:
-                    self.fit_attempts.append({
-                        "attempt": attempt_index,
-                        "status": "invalid_parameters",
-                        "params": params.tolist(),
-                        "separation": float(sep),
-                    })
+                    self.fit_attempts.append(
+                        {
+                            "attempt": attempt_index,
+                            "status": "invalid_parameters",
+                            "params": params.tolist(),
+                            "separation": float(sep),
+                        }
+                    )
                     continue
 
                 residual = y - self.bimodal(x, *params)
                 rss = float(np.sum(residual ** 2))
-                self.fit_attempts.append({
-                    "attempt": attempt_index,
-                    "status": "valid_fit",
-                    "params": params.tolist(),
-                    "rss": rss,
-                })
+                self.fit_attempts.append(
+                    {
+                        "attempt": attempt_index,
+                        "status": "valid_fit",
+                        "params": params.tolist(),
+                        "rss": rss,
+                    }
+                )
                 # Canonical score:
                 # round RSS so tiny platform differences do not change winner.
                 rss_key = round(rss, 12)
@@ -296,12 +299,14 @@ class BimodalityMetrics:
                     }
 
             except Exception as e:
-                self.fit_attempts.append({
-                    "attempt": attempt_index,
-                    "status": "exception",
-                    "error": f"{type(e).__name__}: {e}",
-                    "initial_parameters": p0.tolist(),
-                })
+                self.fit_attempts.append(
+                    {
+                        "attempt": attempt_index,
+                        "status": "exception",
+                        "error": f"{type(e).__name__}: {e}",
+                        "initial_parameters": p0.tolist(),
+                    }
+                )
                 continue
         if best is None:
             raise RuntimeError("All deterministic bimodal curve fits failed.")
@@ -823,7 +828,6 @@ class BimodalityMetrics:
                 except Exception:
                     sigma_bound_hit = False
 
-
                 unstable_chini_fit = (
                     (not np.isfinite(ashman)) or
                     (not np.isfinite(surface_ratio)) or
@@ -995,8 +999,9 @@ def estimate_bimodality(array,
                     stdp_left = np.sqrt(
                         np.nansum(
                             counts_smooth[cand_left]
-                            * (bincenter[cand_left] - meanp_left)**2
-                        ) / left_sum
+                            * (bincenter[cand_left] - meanp_left) ** 2
+                        )
+                        / left_sum
                     )
                     probp_left = np.nansum(counts_smooth[cand_left]) / countsum
 
@@ -1011,8 +1016,9 @@ def estimate_bimodality(array,
                     stdp_right = np.sqrt(
                         np.nansum(
                             counts_smooth[cand_right]
-                            * (bincenter[cand_right] - meanp_right)**2
-                        ) / right_sum
+                            * (bincenter[cand_right] - meanp_right) ** 2
+                        )
+                        / right_sum
                     )
                     probp_right = \
                         np.nansum(counts_smooth[cand_right]) / countsum
@@ -1061,9 +1067,7 @@ def label_water_with_narrow_connections_split(
         borderValue=0,
     )
 
-    n_markers, markers = cv2.connectedComponents(
-        cores, connectivity=8
-    )
+    n_markers, markers = cv2.connectedComponents(cores, connectivity=8)
 
     # Small/thin components may disappear during opening.
     # Give each such original component a marker so it is preserved.
@@ -1105,9 +1109,7 @@ def label_water_with_narrow_connections_split(
         labels.ravel(), minlength=n_labels
     )
 
-    for label_id, bounds in enumerate(
-        ndimage.find_objects(labels), start=1
-    ):
+    for label_id, bounds in enumerate(ndimage.find_objects(labels), start=1):
         if bounds is None:
             continue
 
@@ -1533,7 +1535,7 @@ def remove_false_water_bimodality_parallel(water_mask_path,
                 # Check if the component touches the boundary
                 if (not is_final_pass) and touches_boundary:
                     continue
-                
+
                 margin = max(int((np.sqrt(2) - 1.2) * np.sqrt(size)), 1)
 
                 sub_x_start = bbox_x - margin

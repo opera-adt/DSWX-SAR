@@ -48,7 +48,6 @@ from dswx_sar.nisar.backscatter_coherence_contrast import iv_enabled
 logger = logging.getLogger('dswx_sar')
 
 
-
 @dataclass(frozen=True)
 class RTCFootprint:
     frame_name: str
@@ -530,7 +529,7 @@ def run(cfg):
     inundated_vege_cfg.enabled = total_inundated_vege_flag
 
     inundated_vege_mosaic_flag = False
-    
+
     # Set merge_layer_flag and merge_pol_list based on pol_mode
     pol_set1 = pol_list
     pol_set2 = []
@@ -666,9 +665,8 @@ def run(cfg):
 
     coherence_removed = None
 
-    if (
-        dswx_workflow == 'opera_dswx_ni'
-        and gunw_coherence.enabled(cfg, 'landcover_mask')
+    if dswx_workflow == 'opera_dswx_ni' and gunw_coherence.enabled(
+        cfg, 'landcover_mask'
     ):
 
         if merge_layer_flag:
@@ -692,8 +690,7 @@ def run(cfg):
         ]
 
         missing_paths = [
-            path for path in removal_paths
-            if not os.path.isfile(path)
+            path for path in removal_paths if not os.path.isfile(path)
         ]
         if missing_paths:
             raise FileNotFoundError(
@@ -876,36 +873,49 @@ def run(cfg):
     clip7_add = None
     clip7_metadata = {}
     clip_options = getattr(processing_cfg, 'clip7_iv', None)
-    if (dswx_workflow == 'opera_dswx_ni' and clip_options is not None
-            and clip_options.enabled):
+    if (
+        dswx_workflow == 'opera_dswx_ni'
+        and clip_options is not None
+        and clip_options.enabled
+    ):
         clip7_candidate_path = clip7_iv.prepare(cfg)
         clip7_metadata = {
             'CLIP7_IV_USED': clip7_candidate_path is not None,
-            'CLIP7_IV_METHOD':
-                'A_HH_secondary_median_plus_minus_population_std',
+            'CLIP7_IV_METHOD': (
+                'A_HH_secondary_median_plus_minus_population_std'
+            ),
             'CLIP7_IV_DB_BOUNDS': str(clip_options.db_bounds),
             'CLIP7_IV_COHERENCE_BOUNDS': str(clip_options.coherence_bounds),
         }
         if clip7_candidate_path is not None:
-            clip7_iv.check_same_grid(clip7_candidate_path,
-                                     paths['final_water'])
+            clip7_iv.check_same_grid(
+                clip7_candidate_path, paths['final_water']
+            )
             clip7_is_1 = _dswx_sar_util._make_block_source(
-                str(clip7_candidate_path), operation='eq', value=1)
+                str(clip7_candidate_path), operation='eq', value=1
+            )
             # Only non-water pixels outside the masked areas can become IV.
             # save_dswx_product_blockwise writes IV last, so the layover/
             # shadow, HAND, ocean and no-data masks are excluded here.
             clip7_add = _dswx_sar_util._make_combined_mask(
-                'and', clip7_is_1, water_is_0)
-            for excluded in (layover_shadow_mask, hand_mask,
-                             ocean_mask, no_data_raster):
+                'and', clip7_is_1, water_is_0
+            )
+            for excluded in (
+                layover_shadow_mask,
+                hand_mask,
+                ocean_mask,
+                no_data_raster,
+            ):
                 if excluded is not None:
                     clip7_add = _dswx_sar_util._make_combined_mask(
-                        'and_not', clip7_add, excluded)
+                        'and_not', clip7_add, excluded
+                    )
             if inundated_vegetation is None:
                 inundated_vegetation = clip7_add
             else:
                 inundated_vegetation = _dswx_sar_util._make_combined_mask(
-                    'or', inundated_vegetation, clip7_add)
+                    'or', inundated_vegetation, clip7_add
+                )
     elif dswx_workflow == 'opera_dswx_ni':
         clip7_metadata = {'CLIP7_IV_USED': False}
 
@@ -1047,11 +1057,15 @@ def run(cfg):
                 high_ratio_and_nonwater,
                 wetland
             )
-            wetland_coherence_mask = _dswx_sar_util._make_combined_mask(
-                'and',
-                coherence_removed,
-                wetland,
-            ) if coherence_removed is not None else None
+            wetland_coherence_mask = (
+                _dswx_sar_util._make_combined_mask(
+                    'and',
+                    coherence_removed,
+                    wetland,
+                )
+                if coherence_removed is not None
+                else None
+            )
         else:
             wetland_nonwater = None
             wetland_water = None
@@ -1064,13 +1078,20 @@ def run(cfg):
         if clip7_add is not None:
             # Inside wetland, Clip7 pixels are already included in
             # wetland_inundated_veg through inundated_vegetation.
-            clip7_conf = (clip7_add if wetland is None else
-                          _dswx_sar_util._make_combined_mask(
-                              'and_not', clip7_add, wetland))
+            clip7_conf = (
+                clip7_add
+                if wetland is None
+                else _dswx_sar_util._make_combined_mask(
+                    'and_not', clip7_add, wetland
+                )
+            )
             inundated_vegetation_conf = (
-                clip7_conf if inundated_vegetation_conf is None else
-                _dswx_sar_util._make_combined_mask(
-                    'or', inundated_vegetation_conf, clip7_conf))
+                clip7_conf
+                if inundated_vegetation_conf is None
+                else _dswx_sar_util._make_combined_mask(
+                    'or', inundated_vegetation_conf, clip7_conf
+                )
+            )
         # CONF product
         _dswx_sar_util.save_dswx_product_blockwise(
             water_is_1,
@@ -1096,7 +1117,7 @@ def run(cfg):
             hand_mask=hand_mask,
             ocean_mask=ocean_mask,
             no_data=no_data_raster,
-            is_conf=True
+            is_conf=True,
         )
 
         # DIAG product

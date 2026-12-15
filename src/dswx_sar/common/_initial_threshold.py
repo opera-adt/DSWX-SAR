@@ -25,7 +25,6 @@ from pathlib import Path
 import numpy as np
 
 
-
 def _debug_safe_float(x):
     try:
         x = float(x)
@@ -692,8 +691,6 @@ class TileSelection:
                                     # else:
                                     #     selected_tile_twele.append(False)
 
-
-
                                     tile_selected_flag, cvx, rx = self.select_tile_twele(
                                         intensity_sub_gray,
                                         mean_intensity_global)
@@ -794,7 +791,6 @@ class TileSelection:
                                         getattr(self, "debug_metric_dir", None),
                                         tile_metric_record
                                     )
-
 
                             else:
                                 bimodality_max_set.append(np.nan)

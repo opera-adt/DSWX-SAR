@@ -45,11 +45,15 @@ def dswx_ni_workflow(cfg):
     def run_stage(name, module):
         start = time.perf_counter()
         result = module.run(cfg)
-        logger.info('[DSWX_STAGE] %s pol=%s elapsed=%.3f sec',
-                    name, processing_cfg.polarizations, time.perf_counter() - start)
+        logger.info(
+            '[DSWX_STAGE] %s pol=%s elapsed=%.3f sec',
+            name,
+            processing_cfg.polarizations,
+            time.perf_counter() - start,
+        )
         return result
 
-    # Create mosaic burst RTCs  
+    # Create mosaic burst RTCs
     valid_pol_sets = run_stage('mosaic_gcov_frame', mosaic_gcov_frame)
 
     if pol_mode == 'MIX_SINGLE_POL':
@@ -112,7 +116,9 @@ def dswx_ni_workflow(cfg):
 
             if iv_enabled(cfg, pol_set):
 
-                run_stage('detect_inundated_vegetation', detect_inundated_vegetation)
+                run_stage(
+                    'detect_inundated_vegetation', detect_inundated_vegetation
+                )
 
     processing_cfg.polarizations = pol_list
 
@@ -127,7 +133,9 @@ def dswx_ni_workflow(cfg):
                     processing_cfg.polarization_mode = mode_key
                     break
             else:
-                raise ValueError(f'Cannot determine single-group mode for {surviving}')
+                raise ValueError(
+                    f'Cannot determine single-group mode for {surviving}'
+                )
             logger.info('Tile saving using surviving polarization group %s', surviving)
         run_stage('save_mgrs_tiles_ni', save_mgrs_tiles_ni)
 

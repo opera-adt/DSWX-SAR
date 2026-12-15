@@ -83,19 +83,21 @@ def zmf_recenter(values, peak, valley, alpha=1.0, min_width=1e-3):
     return zmf(values, peak, adj_maxv)
 
 
-def compute_fuzzy_value(intensity,
-                        slope,
-                        hand,
-                        landcover,
-                        landcover_label,
-                        reference_water,
-                        pol_list,
-                        outputdir,
-                        workflow,
-                        fuzzy_option,
-                        block_param,
-                        coherence=None,
-                        coherence_option=None):
+def compute_fuzzy_value(
+    intensity,
+    slope,
+    hand,
+    landcover,
+    landcover_label,
+    reference_water,
+    pol_list,
+    outputdir,
+    workflow,
+    fuzzy_option,
+    block_param,
+    coherence=None,
+    coherence_option=None,
+):
     '''Compute fuzzy values from intensity, dem,
     reference water, and HAND
 
@@ -371,7 +373,8 @@ def compute_fuzzy_value(intensity,
     avgvalue = method_dict[workflow]()
     if coherence is not None:
         avgvalue = gunw_coherence.combine_fuzzy(
-            avgvalue, nanmean_intensity_z_set, coherence, coherence_option, zmf)
+            avgvalue, nanmean_intensity_z_set, coherence, coherence_option, zmf
+        )
     avgvalue = _round_float(avgvalue, FUZZY_VALUE_QUANT)
     return avgvalue, intensity_z_set, hand_z, \
         slope_z, area_s, reference_water_s, copol_only
@@ -510,28 +513,42 @@ def run(cfg):
         coherence = None
         if use_coherence:
             coherence = _dswx_sar_util.get_raster_block(
-                gunw_coherence.raster_path(cfg), block_param)
-            coherence_used |= bool((np.isfinite(coherence) &
-                                    (coherence >= 0) & (coherence <= 1) &
-                                    (no_data_raster != 1)).any())
+                gunw_coherence.raster_path(cfg), block_param
+            )
+            coherence_used |= bool(
+                (
+                    np.isfinite(coherence)
+                    & (coherence >= 0)
+                    & (coherence <= 1)
+                    & (no_data_raster != 1)
+                ).any()
+            )
         # compute fuzzy value
-        (fuzzy_avgvalue, intensity_z, hand_z,
-         slope_z, area_s, ref_water, copol_only) = \
-            compute_fuzzy_value(
-                intensity=intensity_db,
-                slope=slope,
-                hand=interphand,
-                landcover=landcover_map,
-                landcover_label=landcover_label,
-                reference_water=wbd,
-                pol_list=pol_list,
-                outputdir=outputdir,
-                fuzzy_option=option_dict,
-                workflow=workflow,
-                block_param=block_param,
-                coherence=coherence,
-                coherence_option=(processing_cfg.gunw_coherence.fuzzy
-                                  if use_coherence else None))
+        (
+            fuzzy_avgvalue,
+            intensity_z,
+            hand_z,
+            slope_z,
+            area_s,
+            ref_water,
+            copol_only,
+        ) = compute_fuzzy_value(
+            intensity=intensity_db,
+            slope=slope,
+            hand=interphand,
+            landcover=landcover_map,
+            landcover_label=landcover_label,
+            reference_water=wbd,
+            pol_list=pol_list,
+            outputdir=outputdir,
+            fuzzy_option=option_dict,
+            workflow=workflow,
+            block_param=block_param,
+            coherence=coherence,
+            coherence_option=(
+                processing_cfg.gunw_coherence.fuzzy if use_coherence else None
+            ),
+        )
 
         fuzzy_avgvalue[no_data_raster == 1] = -1
         fuzzy_avgvalue[

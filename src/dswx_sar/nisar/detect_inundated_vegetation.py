@@ -192,7 +192,6 @@ def _as_bool_mask(arr):
     return np.asarray(arr) > 0
 
 
-
 def _compute_water_connectivity_from_open_water(
         dem,
         open_water,
@@ -929,8 +928,11 @@ def _refine_inundated_vegetation_with_fuzzy_region_growing(
 
 def run(cfg):
     from dswx_sar.nisar import backscatter_coherence_contrast as bcc
+
     if not bcc.iv_enabled(cfg):
-        logger.info("Skipping IV: no supported co/cross-pol pair or GUNW BCC input.")
+        logger.info(
+            "Skipping IV: no supported co/cross-pol pair or GUNW BCC input."
+        )
         return
     if bcc.requested(cfg):
         bcc.run(cfg)
@@ -960,7 +962,6 @@ def run(cfg):
     target_file_type = inundated_vege_cfg.target_area_file_type
     target_worldcover_class = inundated_vege_cfg.target_worldcover_class
     target_glad_class = inundated_vege_cfg.target_glad_class
-
 
     target_glad_tree_class = getattr(
         inundated_vege_cfg,
@@ -1153,7 +1154,6 @@ def run(cfg):
             np.squeeze(rtc_dual[copol_ind, :, :]) +
             _dswx_sar_util.Constants.negligible_value)
 
-
         _dswx_sar_util.write_raster_block(
             out_raster=ratio_db_path,
             data=filt_ratio_db,
@@ -1299,7 +1299,6 @@ def run(cfg):
             (co_db > short_veg_copol_threshold) &
             target_short_vegetation_class
         )
-
 
         all_inundated_cand = (
             tree_inundated_cand |

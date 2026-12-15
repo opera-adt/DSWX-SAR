@@ -146,8 +146,11 @@ def run(cfg):
     # Gap filling must not restore pixels rejected as coherent land.
     if gunw_coherence.enabled(cfg, 'landcover_mask'):
         gunw_coherence.mask_water(
-            cfg, water_tif_str,
-            os.path.join(outputdir, 'interpolated_landcover.tif'), record=False)
+            cfg,
+            water_tif_str,
+            os.path.join(outputdir, 'interpolated_landcover.tif'),
+            record=False,
+        )
     t_time_end = time.time()
     t_all_elapsed = t_time_end - t_all
     logger.info("successfully ran bimodality test in "

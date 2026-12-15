@@ -175,7 +175,8 @@ def run(cfg):
         bbox_epsg=mgrs_epsg, # int or None
     )
     reference = os.path.join(
-        scratch_dir, f'{mosaic_prefix}_{processing_cfg.polarizations[0]}.tif')
+        scratch_dir, f'{mosaic_prefix}_{processing_cfg.polarizations[0]}.tif'
+    )
     gunw_coherence.mosaic(cfg, reference)
     t_all_elapsed = time.time() - t_all
     logger.info("successfully ran mosaic GCOV in "

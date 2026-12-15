@@ -69,31 +69,31 @@ These classes are collapsed into no-water class
 '''
 
 collapse_wtr_classes_dict = {
-    band_assign_value_dict['nonwater']:
-        band_assign_value_dict['nonwater'],
-    band_assign_value_dict['water']:
-        band_assign_value_dict['water'],
-    band_assign_value_dict['bright_water_fill']:
-        band_assign_value_dict['water'],
-    band_assign_value_dict['dark_land_mask']:
-        band_assign_value_dict['nonwater'],
-    band_assign_value_dict['landcover_mask']:
-        band_assign_value_dict['nonwater'],
-    band_assign_value_dict['hand_mask']:
-        band_assign_value_dict['hand_mask'],
-    band_assign_value_dict['layover_shadow_mask']:
-        band_assign_value_dict['layover_shadow_mask'],
-    band_assign_value_dict['inundated_vegetation']:
-        band_assign_value_dict['inundated_vegetation'],
-    band_assign_value_dict['no_data']:
-        band_assign_value_dict['no_data'],
-    band_assign_value_dict['ocean_mask']:
-        band_assign_value_dict['ocean_mask'],
-    band_assign_value_dict['partial_water']:
-        band_assign_value_dict['water'],
-    band_assign_value_dict['coherence_mask']:
-        band_assign_value_dict['nonwater'],
-    }
+    band_assign_value_dict['nonwater']: band_assign_value_dict['nonwater'],
+    band_assign_value_dict['water']: band_assign_value_dict['water'],
+    band_assign_value_dict['bright_water_fill']: band_assign_value_dict[
+        'water'
+    ],
+    band_assign_value_dict['dark_land_mask']: band_assign_value_dict[
+        'nonwater'
+    ],
+    band_assign_value_dict['landcover_mask']: band_assign_value_dict[
+        'nonwater'
+    ],
+    band_assign_value_dict['hand_mask']: band_assign_value_dict['hand_mask'],
+    band_assign_value_dict['layover_shadow_mask']: band_assign_value_dict[
+        'layover_shadow_mask'
+    ],
+    band_assign_value_dict['inundated_vegetation']: band_assign_value_dict[
+        'inundated_vegetation'
+    ],
+    band_assign_value_dict['no_data']: band_assign_value_dict['no_data'],
+    band_assign_value_dict['ocean_mask']: band_assign_value_dict['ocean_mask'],
+    band_assign_value_dict['partial_water']: band_assign_value_dict['water'],
+    band_assign_value_dict['coherence_mask']: band_assign_value_dict[
+        'nonwater'
+    ],
+}
 
 logger = logging.getLogger('dswx_sar')
 
@@ -145,7 +145,7 @@ def get_interpreted_dswx_s1_ctable():
     )
     dswx_ctable.SetColorEntry(
         band_assign_value_dict['wetland_coherence_mask'],
-        (160, 0, 160),       # dark magenta
+        (160, 0, 160),  # dark magenta
     )
     # light gray - Hand mask
     dswx_ctable.SetColorEntry(band_assign_value_dict['hand_mask'],

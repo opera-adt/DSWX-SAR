@@ -25,6 +25,8 @@ runconfig:
         hand:
             mask_value: num(required=False)
 
+        gunw_coherence: include('gunw_coherence', required=False)
+
         partial_surface_water:
             enabled: bool(required=False)
             threshold: int(min=0, required=False)
@@ -138,6 +140,13 @@ runconfig:
             number_cpu: num(required=False)
             line_per_block: num(min=1, required=False)
             threshold_scale: str(required=False)
+            # Final threshold policy applied after the bimodal Gaussian fit.
+            final_gaussian_policy:
+                enabled: bool(required=False)
+                water_quantile: num(min=0.5, max=1, required=False)
+                invalid_fit_action: enum('legacy', 'nan', required=False)
+                # Empty (null) means no limit.
+                max_model_shift_db: num(min=0, required=False)
 
         fuzzy_value:
             line_per_block: num(min=1, required=False)
@@ -229,7 +238,11 @@ runconfig:
                 bm_coefficient: num(min=0, required=False)
                 surface_ratio: num(min=0, required=False)
 
+        clip7_iv: include('clip7_options', required=False)
+
         inundated_vegetation:
+            method: enum('dual_pol_ratio', 'backscatter_coherence_contrast', required=False)
+            backscatter_coherence_contrast: include('bcc_iv', required=False)
             # 'auto' determine the inundated vegetation availability
             # based on available cross-polarizations
             enabled: enum(True, False, 'auto')
@@ -415,3 +428,86 @@ runconfig:
 
         # If debug mode is true, intermediate product is generated.
         debug_mode: bool(required=False)
+
+---
+gunw_coherence:
+    source: enum('unwrappedInterferogram', 'wrappedInterferogram', required=False)
+    frequency: enum('A', 'B', required=False)
+    polarization: enum('auto', 'HH', 'HV', 'VV', 'VH', required=False)
+    resampling: enum('nearest', 'bilinear', 'cubic', required=False)
+    mosaic_mode: enum('first', 'average', required=False)
+    filter: include('coherence_filter', required=False)
+    fuzzy: include('coherence_fuzzy', required=False)
+    landcover_mask: include('coherence_landcover_mask', required=False)
+
+coherence_fuzzy:
+    enabled: bool(required=False)
+    member_min: num(min=0, max=1, required=False)
+    member_max: num(min=0, max=1, required=False)
+
+coherence_filter:
+    enabled: bool(required=False)
+    method: enum('bregman', 'magnitude_mean', 'complex_mean', 'adaptive_guided', required=False)
+    block_size: int(min=1, required=False)
+    block_pad: int(min=1, required=False)
+    window_size: int(min=3, required=False)
+    min_valid_fraction: num(min=0, max=1, required=False)
+    bregman: include('coherence_bregman', required=False)
+    adaptive_guided: include('coherence_adaptive_guided', required=False)
+
+coherence_bregman:
+    lambda_value: num(min=0, required=False)
+    max_num_iter: int(min=1, required=False)
+    eps: num(min=0, required=False)
+
+coherence_adaptive_guided:
+    guide_polarization: enum('auto', 'HH', 'VV', required=False)
+    guide_units: enum('linear', 'db', required=False)
+    small_size: int(min=3, required=False)
+    large_size: int(min=3, required=False)
+    eps: num(min=0, required=False)
+    edge_scale: num(min=0, required=False)
+    min_valid_fraction: num(min=0, max=1, required=False)
+    guide_limits: list(num(), min=2, max=2, required=False)
+
+coherence_landcover_mask:
+    worldcover_thresholds: list(include('worldcover_threshold_override'), required=False)
+    enabled: bool(required=False)
+    method: enum('threshold', 'raw_support', 'raw_support_pooled', 'db_weight', required=False)
+    db_weight: include('coherence_db_weight', required=False)
+    threshold: num(min=0, max=1, required=False)
+    worldcover_classes: list(enum(10, 20, 30, 40, 50, 60, 70, 80, 90, 95, 100), min=1, required=False)
+    window_size: int(min=3, required=False)
+    support_fraction: num(min=0, max=1, required=False)
+    min_valid_fraction: num(min=0, max=1, required=False)
+    save_diagnostics: bool(required=False)
+
+coherence_db_weight:
+    backscatter_polarization: enum('auto', 'HH', 'VV', required=False)
+    backscatter_anchors: list(num(), min=2, max=2, required=False)
+    coherence_thresholds: list(num(min=0, max=1), min=2, max=2, required=False)
+    transition_width: num(min=0, required=False)
+    membership_threshold: num(min=0, max=1, required=False)
+
+bcc_iv:
+    detector: enum('contrast', 'rectangle', required=False)
+    input_units: enum('power', 'amplitude', required=False)
+    db_bounds: list(num(), min=2, max=2, required=False)
+    coherence_bounds: list(num(min=0, max=1), min=2, max=2, required=False)
+    polarization: enum('auto', 'HH', 'VV')
+    raw_coherence_limits: list(num(min=0, max=1), min=2, max=2)
+    filtered_coherence_limits: list(num(min=0, max=1), min=2, max=2)
+    backscatter_db_limits: list(num(), min=2, max=2)
+    backscatter_min: num(min=0, max=1)
+    contrast_threshold: num(min=0, max=1)
+    raw_coherence_max: num(min=0, max=1)
+    aoi_mask_path: str(required=False)
+
+worldcover_threshold_override:
+    class_code: enum(10, 20, 30, 40, 50, 60, 70, 80, 90, 95, 100)
+    threshold: num(min=0, max=1)
+
+clip7_options:
+    enabled: bool(required=False)
+    db_bounds: list(num(), min=2, max=2, required=False)
+    coherence_bounds: list(num(min=0, max=1), min=2, max=2, required=False)

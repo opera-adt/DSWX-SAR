@@ -4,6 +4,7 @@ import mimetypes
 import os
 import time
 
+from types import SimpleNamespace
 import numpy as np
 from joblib import Parallel, delayed
 from osgeo import gdal
@@ -376,7 +377,6 @@ def save_curve_fit_case(
     return str(npz_path), str(json_path)
 
 
-
 def convert_db2pow(db):
     """Convert decibels to power (linear)"""
     return 10 ** (db / 10.0)
@@ -386,66 +386,83 @@ def maybe_pow2db(x, scale):
     return 10 * np.log10(x) if scale == 'db' else x
 
 
-
 def _solve_gaussian_intersections(m1, s1, A1, m2, s2, A2):
-    if s1 <= 0 or s2 <= 0 or A1 <= 0 or A2 <= 0:
-        return []
-    inv2s1 = 1.0 / (2.0 * s1 * s1)
-    inv2s2 = 1.0 / (2.0 * s2 * s2)
-    lnA = np.log(A2 / A1)
-    a = inv2s1 - inv2s2
-    b = -2.0 * (m1 * inv2s1 - m2 * inv2s2)
-    c = (m1 * m1 * inv2s1 - m2 * m2 * inv2s2) - lnA
-    if np.isclose(a, 0.0):
-        if np.isclose(b, 0.0): return []
-        return [-c / b]
-    disc = b * b - 4.0 * a * c
-    if disc < 0: return []
-    sqrt_disc = np.sqrt(disc)
-    return sorted([(-b - sqrt_disc) / (2.0 * a),
-                   (-b + sqrt_disc) / (2.0 * a)])
+    """Roots of equal peak-amplitude Gaussian curves, in stable centered units.
 
-def _threshold_from_bimodal_fit(first_mode, second_mode, bounds=None, p_low=0.98, p_high=0.02):
-    m1, s1, A1 = first_mode
-    m2, s2, A2 = second_mode
-    if m1 > m2:
-        (m1, s1, A1), (m2, s2, A2) = (m2, s2, A2), (m1, s1, A1)
-    roots = _solve_gaussian_intersections(m1, s1, A1, m2, s2, A2)
-    intersection = None
-    for x in roots:
-        if m1 <= x <= m2:
-            intersection = x
-            break
-    if intersection is None:
-        x_low  = norm.ppf(p_low,     m1, s1)      # near right tail of low mode
-        x_high = norm.ppf(1-p_high,  m2, s2)      # near left tail of high mode
-        cand = 0.5 * (np.clip(x_low, m1, m2) + np.clip(x_high, m1, m2))
-        intersection = np.clip(cand, m1, m2)
+    ln(A1)-((x-m1)/s1)^2/2 == ln(A2)-((x-m2)/s2)^2/2.
+    Thus the polynomial constant contains +ln(A2/A1), not a minus sign.
+    """
+    if (
+        not np.isfinite([m1, s1, A1, m2, s2, A2]).all()
+        or min(s1, s2, A1, A2) <= 0
+    ):
+        return []
+    center = (m1 + m2) / 2
+    u, v = m1 - center, m2 - center
+    k1, k2 = 1 / (2 * s1 * s1), 1 / (2 * s2 * s2)
+    coefficients = [
+        k1 - k2,
+        -2 * (u * k1 - v * k2),
+        u * u * k1 - v * v * k2 + np.log(A2) - np.log(A1),
+    ]
+    roots = np.roots(coefficients)
+    return sorted(
+        float(z.real + center)
+        for z in roots
+        if abs(z.imag) <= 1e-9 * max(1.0, abs(z.real))
+    )
+
+
+def _threshold_from_bimodal_fit(
+    first_mode, second_mode, bounds=None, p_low=0.98, p_high=0.02
+):
+    """One genuine in-bounds crossing between means; no clipping/fallback.
+
+    p_low/p_high remain in the signature for existing callers only.
+    """
+    f, s = sorted(
+        (np.asarray(first_mode, float), np.asarray(second_mode, float)),
+        key=lambda z: z[0],
+    )
+    if (
+        f.shape != (3,)
+        or s.shape != (3,)
+        or not np.isfinite(np.r_[f, s]).all()
+    ):
+        raise ValueError('Invalid Gaussian components')
+    m1, s1, a1 = f
+    m2, s2, a2 = s
+    if m1 >= m2 or min(s1, s2, a1, a2) <= 0:
+        raise ValueError('Invalid Gaussian means/widths/amplitudes')
+    roots = [
+        z
+        for z in _solve_gaussian_intersections(m1, s1, a1, m2, s2, a2)
+        if m1 < z < m2
+    ]
     if bounds is not None:
-        intersection = float(np.clip(intersection, bounds[0], bounds[1]))
-    return intersection, m1
+        b = np.asarray(bounds, float)
+        if b.shape != (2,) or not np.isfinite(b).all() or b[0] >= b[1]:
+            raise ValueError('Invalid threshold bounds')
+        roots = [z for z in roots if b[0] <= z <= b[1]]
+    if len(roots) != 1:
+        raise ValueError(
+            'No unique true crossing between means within threshold bounds'
+        )
+    crossing = roots[0]
+    residual = (
+        np.log(a1)
+        - 0.5 * ((crossing - m1) / s1) ** 2
+        - np.log(a2)
+        + 0.5 * ((crossing - m2) / s2) ** 2
+    )
+    if not np.isfinite(residual) or abs(residual) > 1e-7:
+        raise ValueError('Gaussian crossing equality check failed')
+    return float(crossing), float(m1)
 
 
 def _solve_gaussian_intersections_(m1, s1, A1, m2, s2, A2):
-    # Returns sorted real roots where A1*N(m1,s1) == A2*N(m2,s2)
-    if s1 <= 0 or s2 <= 0 or A1 <= 0 or A2 <= 0:
-        return []
-    inv2s1 = 1.0 / (2.0 * s1 * s1)
-    inv2s2 = 1.0 / (2.0 * s2 * s2)
-    lnA = np.log(A2 / A1)
-    a = inv2s1 - inv2s2
-    b = -2.0 * (m1 * inv2s1 - m2 * inv2s2)
-    c = (m1 * m1 * inv2s1 - m2 * m2 * inv2s2) - lnA
-    if np.isclose(a, 0.0):
-        if np.isclose(b, 0.0):
-            return []
-        return [-c / b]
-    disc = b * b - 4.0 * a * c
-    if disc < 0:
-        return []
-    sqrt_disc = np.sqrt(disc)
-    return sorted([(-b - sqrt_disc) / (2.0 * a),
-                   (-b + sqrt_disc) / (2.0 * a)])
+    # The tile-relax helper uses this alternate historical spelling.
+    return _solve_gaussian_intersections(m1, s1, A1, m2, s2, A2)
 
 
 def _multiotsu_from_hist_deterministic(intensity_bins, intensity_counts):
@@ -836,25 +853,157 @@ def classify_from_reference(
         datasets.clear()
 
 
+FINAL_GAUSSIAN_POLICY_VERSION = 'corrected-crossing-hybrid-v2'
+# Defaults used when the runconfig has no final_gaussian_policy block.
+FINAL_GAUSSIAN_POLICY_DEFAULTS = dict(
+    enabled=True,
+    water_quantile=0.95,
+    invalid_fit_action='legacy',
+    max_model_shift_db=None,
+)
+
+
+def get_final_gaussian_policy(threshold_cfg):
+    """Read initial_threshold.final_gaussian_policy with defaults.
+
+    Parameters
+    ----------
+    threshold_cfg : SimpleNamespace
+        processing.initial_threshold section of the runconfig.
+
+    Returns
+    -------
+    policy : SimpleNamespace
+        enabled, water_quantile, invalid_fit_action, max_model_shift_db
+    """
+    user_cfg = getattr(threshold_cfg, 'final_gaussian_policy', None)
+    values = dict(FINAL_GAUSSIAN_POLICY_DEFAULTS)
+    if user_cfg is not None:
+        for key in values:
+            value = getattr(user_cfg, key, None)
+            if value is not None:
+                values[key] = value
+    if values['invalid_fit_action'] not in ('legacy', 'nan'):
+        raise ValueError(
+            'final_gaussian_policy.invalid_fit_action must be '
+            'legacy or nan.'
+        )
+    if not 0.5 < float(values['water_quantile']) < 1:
+        raise ValueError(
+            'final_gaussian_policy.water_quantile must be in (0.5, 1).'
+        )
+    return SimpleNamespace(**values)
+
+
+def _final_gaussian_threshold(
+    first_mode,
+    second_mode,
+    bounds,
+    adjust_if_nonoverlap=True,
+    separation_low_q=None,
+    separation_high_q=None,
+    water_q=0.95,
+    policy_enabled=True,
+):
+    """Final policy matching the notebook's accepted-fit/crossing prerequisite.
+
+    policy_enabled (initial_threshold.final_gaussian_policy.enabled) disables
+    ONLY the quantile branch. Corrected crossings are still used when it is
+    False; this is not the old baseline.
+    Bounds and quantized positive mode gap are checked without clipping.
+    """
+    f, s = sorted(
+        (np.asarray(first_mode, float), np.asarray(second_mode, float)),
+        key=lambda z: z[0],
+    )
+    enabled = bool(adjust_if_nonoverlap and policy_enabled)
+    info = dict(
+        policy=FINAL_GAUSSIAN_POLICY_VERSION,
+        enabled=enabled,
+        applied=False,
+        accepted=False,
+        method='rejected',
+        reason=None,
+        crossing_threshold_db=None,
+        separated=None,
+        separation_gap_db=None,
+        low_edge_db=None,
+        high_edge_db=None,
+        quantile_threshold_db=None,
+    )
+    # Config errors should stop rather than silently change scientific policy.
+    lq = 0.99 if separation_low_q is None else float(separation_low_q)
+    hq = 0.01 if separation_high_q is None else float(separation_high_q)
+    if not (0.5 < lq < 1 and 0 < hq < 0.5 and 0.5 < float(water_q) < 1):
+        raise ValueError('Invalid separation/water quantile')
+    info.update(
+        separation_low_q=lq, separation_high_q=hq, water_q=float(water_q)
+    )
+    try:
+        crossing, mode = _threshold_from_bimodal_fit(f, s, bounds=bounds)
+    except ValueError as error:
+        info['reason'] = str(error)
+        return np.nan, np.nan, info
+    threshold = crossing
+    info.update(
+        crossing_threshold_db=crossing, method='corrected_intersection'
+    )
+    low_edge = float(norm.ppf(lq, loc=f[0], scale=f[1]))
+    high_edge = float(norm.ppf(hq, loc=s[0], scale=s[1]))
+    gap = high_edge - low_edge
+    separated = bool(gap > 0.0)
+    quantile = float(norm.ppf(water_q, loc=f[0], scale=f[1]))
+    info.update(
+        separated=separated,
+        separation_gap_db=gap,
+        low_edge_db=low_edge,
+        high_edge_db=high_edge,
+        quantile_threshold_db=quantile,
+    )
+    if enabled and separated:
+        threshold = quantile
+        info.update(method='low_gaussian_quantile', applied=True)
+    rounded_threshold = float(np.round(threshold / 0.01) * 0.01)
+    rounded_mode = float(np.round(mode / 0.01) * 0.01)
+    if not (
+        bounds[0] <= threshold <= bounds[1]
+        and bounds[0] <= rounded_threshold <= bounds[1]
+    ):
+        info['reason'] = 'final_threshold_outside_bounds'
+        return np.nan, np.nan, info
+    if rounded_threshold <= rounded_mode:
+        info['reason'] = 'nonpositive_quantized_mode_gap'
+        return np.nan, np.nan, info
+    info.update(
+        accepted=True,
+        reason='accepted',
+        threshold_before_quantization_db=threshold,
+        threshold_after=rounded_threshold,
+        mode_after=rounded_mode,
+    )
+    return float(threshold), float(mode), info
+
+
 def determine_threshold(
-        intensity,
-        candidate_tile_coords,
-        min_intensity_histogram=-32,
-        max_intensity_histogram=0,
-        step_histogram=0.1,
-        bounds=None,
-        method='ki',
-        multi_threshold=True,
-        adjust_if_nonoverlap=True,
-        adjust_thresh_low_dist_percent=None,
-        adjust_thresh_high_dist_percent=None,
-        extract_curvefit=False,
-        curvefit_out_dir=None,
-        pol=None,
-        block_ij=None,
-        block_origin=None,
-        threshold_scale=None,
-        ):
+    intensity,
+    candidate_tile_coords,
+    min_intensity_histogram=-32,
+    max_intensity_histogram=0,
+    step_histogram=0.1,
+    bounds=None,
+    method='ki',
+    multi_threshold=True,
+    adjust_if_nonoverlap=True,
+    adjust_thresh_low_dist_percent=None,
+    adjust_thresh_high_dist_percent=None,
+    extract_curvefit=False,
+    curvefit_out_dir=None,
+    pol=None,
+    block_ij=None,
+    block_origin=None,
+    threshold_scale=None,
+    final_policy=None,
+):
     """Compute the thresholds and peak values for left Gaussian
     from intensity image for given candidate coordinates.
     The three methods are supported:
@@ -905,6 +1054,10 @@ def determine_threshold(
         threshold as the value at the specified percentile of the higher
         distribution. This adjustment ensures that the threshold aligns
         with the desired percentile position within the distribution.
+    final_policy: SimpleNamespace, optional
+        initial_threshold.final_gaussian_policy options returned by
+        get_final_gaussian_policy(). If None, the defaults in
+        FINAL_GAUSSIAN_POLICY_DEFAULTS are used.
 
     Returns
     -------
@@ -915,6 +1068,8 @@ def determine_threshold(
     """
     TILE_RELAX = True   # set True to enable tile-wise relaxed threshold
 
+    if final_policy is None:
+        final_policy = SimpleNamespace(**FINAL_GAUSSIAN_POLICY_DEFAULTS)
     if bounds is None:
         bounds = [-20, -13]
     if max_intensity_histogram == -1000:
@@ -1277,19 +1432,17 @@ def determine_threshold(
                     threshold_model, mode_lower = _threshold_from_bimodal_fit(
                         first_mode, second_mode, bounds=bounds, p_low=0.98, p_high=0.02
                     )
-
-                    model_intersection_used = True
-
-                    MODEL_INTERSECTION_MAX_SHIFT_DB = 0.25
+                    # max_model_shift_db = None: accept the validated
+                    # crossing regardless of the KI/Otsu seed distance.
+                    # A number (e.g. 0.25) restores the previous guard.
+                    max_shift = final_policy.max_model_shift_db
                     model_shift = abs(threshold_model - threshold)
-
-                    if model_shift <= MODEL_INTERSECTION_MAX_SHIFT_DB:
+                    if max_shift is None or model_shift <= max_shift:
                         threshold = threshold_model
                         modevalue = mode_lower
                         model_intersection_used = True
                     else:
                         model_intersection_used = False
-                        threshold = threshold
                         modevalue = float(tau_mode_left)
                     idx_threshold = np.searchsorted(intensity_bins, threshold)
                     idx_threshold = int(np.clip(idx_threshold, 0, max(0, len(intensity_bins) - 1)))
@@ -1759,6 +1912,78 @@ def determine_threshold(
             modevalue_final = float(tau_mode_left)
         else:
             modevalue_final = float(hist_mode_final)
+        # BEGIN FINAL CORRECTED GAUSSIAN POLICY v2
+        # Apply AFTER all legacy adjustments. Those stages cannot overwrite
+        # the accepted corrected crossing / separated-water quantile.
+        hybrid_nonoverlap_info = dict(
+            policy=FINAL_GAUSSIAN_POLICY_VERSION,
+            accepted=False,
+            applied=False,
+            method='rejected',
+            reason='bimodal_fit_invalid',
+        )
+        if threshold_scale == 'db':
+            threshold_before_final_policy = _safe_float(threshold)
+            if optimization and bimodal_fit_valid:
+                (
+                    candidate_threshold,
+                    candidate_mode,
+                    hybrid_nonoverlap_info,
+                ) = _final_gaussian_threshold(
+                    first_mode,
+                    second_mode,
+                    bounds,
+                    adjust_if_nonoverlap=adjust_if_nonoverlap,
+                    separation_low_q=adjust_thresh_low_dist_percent,
+                    separation_high_q=adjust_thresh_high_dist_percent,
+                    water_q=final_policy.water_quantile,
+                    policy_enabled=final_policy.enabled,
+                )
+            else:
+                candidate_threshold, candidate_mode = np.nan, np.nan
+
+            if np.isfinite(candidate_threshold):
+                threshold, modevalue_final = (
+                    candidate_threshold,
+                    candidate_mode,
+                )
+            elif final_policy.invalid_fit_action == 'nan':
+                threshold, modevalue_final = np.nan, np.nan
+            else:
+                # 'legacy': keep the KI/Otsu threshold and mode from the
+                # earlier stages; the margin guard below still applies.
+                hybrid_nonoverlap_info['method'] = 'legacy_fallback'
+            hybrid_nonoverlap_info['invalid_fit_action'] = (
+                final_policy.invalid_fit_action
+            )
+            hybrid_nonoverlap_info['threshold_before'] = (
+                threshold_before_final_policy
+            )
+            idx_threshold = int(
+                np.clip(
+                    np.searchsorted(intensity_bins, threshold),
+                    0,
+                    max(0, len(intensity_bins) - 1),
+                )
+            )
+            logger.info(
+                '[FINAL_GAUSSIAN_THRESHOLD] pol=%s block=%s window=%s '
+                'method=%s accepted=%s reason=%s before_db=%s after_db=%s',
+                pol,
+                block_ij,
+                (ystart, yend, xstart, xend),
+                hybrid_nonoverlap_info['method'],
+                hybrid_nonoverlap_info['accepted'],
+                hybrid_nonoverlap_info['reason'],
+                threshold_before_final_policy,
+                threshold,
+            )
+        else:
+            hybrid_nonoverlap_info.update(
+                method='existing_linear', reason='dB_policy_not_applied'
+            )
+        # END FINAL CORRECTED GAUSSIAN POLICY v2
+
         FINAL_QUANTIZE_DB = 0.01
 
         if threshold_scale == "db":
@@ -1770,7 +1995,12 @@ def determine_threshold(
 
         threshold_before_margin_guard = _safe_float(threshold)
         margin = 0.05
-        if np.isfinite(modevalue_final) and np.isfinite(threshold) and (modevalue_final >= threshold):
+        if (
+            not hybrid_nonoverlap_info.get('accepted', False)
+            and np.isfinite(modevalue_final)
+            and np.isfinite(threshold)
+            and (modevalue_final >= threshold)
+        ):
             margin_guard_used = True
             threshold = modevalue_final + margin
             idx_threshold = np.searchsorted(intensity_bins, threshold)
@@ -1782,68 +2012,93 @@ def determine_threshold(
         threshold_after_margin_guard = _safe_float(threshold)
         mode_after_margin_guard = _safe_float(modevalue)
 
-
         # Quantize final outputs
         if threshold_scale == "db":
             threshold = np.round(threshold / FINAL_QUANTIZE_DB) * FINAL_QUANTIZE_DB if np.isfinite(threshold) else threshold
             modevalue = np.round(modevalue / FINAL_QUANTIZE_DB) * FINAL_QUANTIZE_DB if np.isfinite(modevalue) else modevalue
         if extract_curvefit and curvefit_out_dir is not None:
-            _write_stage_record(curvefit_out_dir, {
-                "stage": "stage_4_threshold_final",
-                "pol": pol,
-                "block_ij": list(block_ij) if block_ij is not None else None,
-                "coord_local": [int(ystart), int(yend), int(xstart), int(xend)],
-                "coord_absolute": [
-                    int(block_origin[0] + ystart),
-                    int(block_origin[0] + yend),
-                    int(block_origin[1] + xstart),
-                    int(block_origin[1] + xend),
-                ] if block_origin is not None else None,
-
-                "threshold_final": _safe_float(threshold),
-                "idx_threshold_final": int(idx_threshold),
-                "mode_final": _safe_float(modevalue),
-
-                # Main threshold trace
-                "threshold_initial": threshold_initial,
-                "threshold_after_ki_or_otsu": threshold_after_ki_or_otsu,
-                "threshold_after_multiotsu": threshold_after_multiotsu,
-                "threshold_after_bimodal_fit": threshold_after_bimodal_fit,
-                "threshold_after_model_intersection": threshold_after_model_intersection,
-                "threshold_after_trimodal_fit": threshold_after_trimodal_fit,
-                "threshold_after_trimodal_override": threshold_after_trimodal_override,
-                "threshold_after_rg": threshold_after_rg,
-                "threshold_before_nonoverlap": threshold_before_nonoverlap,
-                "threshold_after_nonoverlap": threshold_after_nonoverlap,
-                "threshold_before_tile_relax": threshold_before_tile_relax,
-                "threshold_after_tile_relax": threshold_after_tile_relax,
-                "threshold_before_margin_guard": threshold_before_margin_guard,
-                "threshold_after_margin_guard": threshold_after_margin_guard,
-                "hist_trimodal_override_used": bool(hist_trimodal_override_used),
-                # Mode trace
-                "mode_after_bimodal_fit": mode_after_bimodal_fit,
-                "mode_after_model_intersection": mode_after_model_intersection,
-                "mode_after_trimodal_fit": mode_after_trimodal_fit,
-                "mode_after_margin_guard": mode_after_margin_guard,
-
-                # Flags
-                "optimization": bool(optimization),
-                "tri_optimization": bool(tri_optimization),
-                "model_intersection_used": bool(model_intersection_used),
-                "trimodal_override_used": bool(trimodal_override_used),
-                "tile_relax_used": bool(tile_relax_used),
-                "margin_guard_used": bool(margin_guard_used),
-                "threshold_scale": threshold_scale,
-
-                # Fit params
-                "bimodal_params": bimodal_params_debug,
-                "first_mode": first_mode_debug,
-                "second_mode": second_mode_debug,
-                "trimodal_params": trimodal_params_debug,
-                "tri_first_mode": tri_first_mode_debug,
-                "tri_second_mode": tri_second_mode_debug,
-                "tri_third_mode": tri_third_mode_debug,
-            })
+            _write_stage_record(
+                curvefit_out_dir,
+                {
+                    "hybrid_nonoverlap": hybrid_nonoverlap_info,
+                    "final_gaussian_policy": hybrid_nonoverlap_info,
+                    "stage": "stage_4_threshold_final",
+                    "pol": pol,
+                    "block_ij": (
+                        list(block_ij) if block_ij is not None else None
+                    ),
+                    "coord_local": [
+                        int(ystart),
+                        int(yend),
+                        int(xstart),
+                        int(xend),
+                    ],
+                    "coord_absolute": (
+                        [
+                            int(block_origin[0] + ystart),
+                            int(block_origin[0] + yend),
+                            int(block_origin[1] + xstart),
+                            int(block_origin[1] + xend),
+                        ]
+                        if block_origin is not None
+                        else None
+                    ),
+                    "threshold_final": _safe_float(threshold),
+                    "idx_threshold_final": int(idx_threshold),
+                    "mode_final": _safe_float(modevalue),
+                    # Main threshold trace
+                    "threshold_initial": threshold_initial,
+                    "threshold_after_ki_or_otsu": threshold_after_ki_or_otsu,
+                    "threshold_after_multiotsu": threshold_after_multiotsu,
+                    "threshold_after_bimodal_fit": threshold_after_bimodal_fit,
+                    "threshold_after_model_intersection": (
+                        threshold_after_model_intersection
+                    ),
+                    "threshold_after_trimodal_fit": (
+                        threshold_after_trimodal_fit
+                    ),
+                    "threshold_after_trimodal_override": (
+                        threshold_after_trimodal_override
+                    ),
+                    "threshold_after_rg": threshold_after_rg,
+                    "threshold_before_nonoverlap": threshold_before_nonoverlap,
+                    "threshold_after_nonoverlap": threshold_after_nonoverlap,
+                    "threshold_before_tile_relax": threshold_before_tile_relax,
+                    "threshold_after_tile_relax": threshold_after_tile_relax,
+                    "threshold_before_margin_guard": (
+                        threshold_before_margin_guard
+                    ),
+                    "threshold_after_margin_guard": (
+                        threshold_after_margin_guard
+                    ),
+                    "hist_trimodal_override_used": bool(
+                        hist_trimodal_override_used
+                    ),
+                    # Mode trace
+                    "mode_after_bimodal_fit": mode_after_bimodal_fit,
+                    "mode_after_model_intersection": (
+                        mode_after_model_intersection
+                    ),
+                    "mode_after_trimodal_fit": mode_after_trimodal_fit,
+                    "mode_after_margin_guard": mode_after_margin_guard,
+                    # Flags
+                    "optimization": bool(optimization),
+                    "tri_optimization": bool(tri_optimization),
+                    "model_intersection_used": bool(model_intersection_used),
+                    "trimodal_override_used": bool(trimodal_override_used),
+                    "tile_relax_used": bool(tile_relax_used),
+                    "margin_guard_used": bool(margin_guard_used),
+                    "threshold_scale": threshold_scale,
+                    # Fit params
+                    "bimodal_params": bimodal_params_debug,
+                    "first_mode": first_mode_debug,
+                    "second_mode": second_mode_debug,
+                    "trimodal_params": trimodal_params_debug,
+                    "tri_first_mode": tri_first_mode_debug,
+                    "tri_second_mode": tri_second_mode_debug,
+                    "tri_third_mode": tri_third_mode_debug,
+                },
+            )
 
         if threshold_scale == "db":
             if np.isfinite(threshold):
@@ -1939,6 +2194,7 @@ def run_sub_block(intensity,
     adjust_threshold_flag = threshold_cfg.adjust_if_nonoverlap
     low_dist_percentile = threshold_cfg.low_dist_percentile
     high_dist_percentile = threshold_cfg.high_dist_percentile
+    final_policy = get_final_gaussian_policy(threshold_cfg)
 
     # water cfg
     water_cfg = processing_cfg.reference_water
@@ -2143,6 +2399,7 @@ def run_sub_block(intensity,
                 block_ij=block_ij,
                 block_origin=block_origin,
                 threshold_scale=threshold_scale,
+                final_policy=final_policy,
             )
             threshold_values = np.atleast_1d(
                 np.asarray(intensity_threshold, dtype=float)
@@ -2743,6 +3000,218 @@ def write_reference_fallback_thresholds(
     )
 
 
+def write_initial_water_extent(
+    intensity_path,
+    threshold_paths,
+    output_path,
+    intensity_bands=None,
+    polarizations=None,
+    sar_nodata_path=None,
+    intensity_scale='linear',
+    threshold_nodata=-50.0,
+    threshold_pixel_grid=False,
+    lines_per_block=512,
+):
+    """Threshold each band independently on the original SAR pixel grid.
+
+    threshold_pixel_grid=True explicitly permits threshold rasters with pixel
+    coordinates and no CRS, as produced by the production fill function.
+    Sizes must still match exactly; no reprojection/resampling is performed.
+    The output always receives SAR georeferencing. Per-band water percentages
+    use that band's valid pixels; this is NOT a fused final DSWx water product.
+    """
+    import json
+    import os
+    import tempfile
+    from pathlib import Path
+    from contextlib import ExitStack
+    import numpy as np
+    import rasterio
+    from rasterio.windows import Window
+
+    intensity_path = Path(intensity_path)
+    if isinstance(threshold_paths, (str, Path)):
+        threshold_paths = [threshold_paths]
+    threshold_paths = [Path(p) for p in threshold_paths]
+    output_path = Path(output_path)
+    if not threshold_paths:
+        raise ValueError('At least one threshold file required')
+    n = len(threshold_paths)
+    intensity_bands = list(
+        intensity_bands if intensity_bands is not None else range(1, n + 1)
+    )
+    polarizations = list(
+        polarizations
+        if polarizations is not None
+        else [f'band_{b}' for b in intensity_bands]
+    )
+    if len(intensity_bands) != n or len(polarizations) != n:
+        raise ValueError('Threshold, SAR band, and polarization counts differ')
+    if len(set(polarizations)) != n:
+        raise ValueError('Duplicate polarization names')
+    if intensity_scale not in ('linear', 'db'):
+        raise ValueError('Unknown intensity scale')
+    if int(lines_per_block) < 1:
+        raise ValueError('lines_per_block must be positive')
+    inputs = [intensity_path, *threshold_paths]
+    if sar_nodata_path is not None:
+        inputs.append(Path(sar_nodata_path))
+    if output_path.resolve() in [p.resolve() for p in inputs]:
+        raise ValueError('Output must not overwrite an input')
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    stats = [
+        dict(
+            polarization=str(pol),
+            intensity_band=int(band),
+            threshold_path=str(path),
+            water_pixels=0,
+            valid_pixels=0,
+        )
+        for pol, band, path in zip(
+            polarizations, intensity_bands, threshold_paths
+        )
+    ]
+    fd, tmp = tempfile.mkstemp(
+        prefix=output_path.stem + '_', suffix='.tif', dir=output_path.parent
+    )
+    os.close(fd)
+    try:
+        with ExitStack() as stack:
+            sar = stack.enter_context(rasterio.open(intensity_path))
+            thresholds = [
+                stack.enter_context(rasterio.open(p)) for p in threshold_paths
+            ]
+            mask = (
+                stack.enter_context(rasterio.open(sar_nodata_path))
+                if sar_nodata_path is not None
+                else None
+            )
+            if any(b < 1 or b > sar.count for b in intensity_bands):
+                raise ValueError(
+                    f'Invalid SAR band: input has {sar.count} bands'
+                )
+
+            def aligned(ds, allow_pixel=False):
+                if ds.width != sar.width or ds.height != sar.height:
+                    raise ValueError(f'Raster size mismatch: {ds.name}')
+                # Identity/pixel-coordinate threshold rasters intentionally
+                # carry no CRS in the production interpolation implementation.
+                if allow_pixel and ds.crs is None:
+                    return
+                tolerance = (
+                    max(abs(sar.transform.a), abs(sar.transform.e), 1e-9)
+                    * 1e-6
+                )
+                if ds.crs != sar.crs or not np.allclose(
+                    tuple(ds.transform),
+                    tuple(sar.transform),
+                    rtol=0,
+                    atol=tolerance,
+                ):
+                    raise ValueError(
+                        f'Raster grid mismatch: {ds.name}. '
+                        'Only for known production pixel-grid thresholds, '
+                        'set threshold_pixel_grid=True.'
+
+                    )
+
+            for ds in thresholds:
+                if ds.count != 1:
+                    raise ValueError(
+                        'Each threshold raster must have one band'
+                    )
+                aligned(ds, threshold_pixel_grid)
+            if mask is not None:
+                aligned(mask)
+                if mask.count != 1:
+                    raise ValueError('SAR no_data_area must have one band')
+            profile = dict(
+                driver='GTiff',
+                height=sar.height,
+                width=sar.width,
+                count=n,
+                dtype='uint8',
+                crs=sar.crs,
+                transform=sar.transform,
+                nodata=255,
+                compress='deflate',
+                tiled=True,
+                blockxsize=256,
+                blockysize=256,
+                BIGTIFF='IF_SAFER',
+            )
+            dst = stack.enter_context(rasterio.open(tmp, 'w', **profile))
+            dst.update_tags(
+                product='initial threshold water candidates',
+                rule='intensity_db < threshold_db',
+                classes='0=non-water;1=water;255=NoData',
+                intensity_source=str(intensity_path),
+                intensity_scale=intensity_scale,
+            )
+            for j, pol in enumerate(polarizations, 1):
+                dst.set_band_description(j, str(pol))
+            for r0 in range(0, sar.height, int(lines_per_block)):
+                window = Window(
+                    0,
+                    r0,
+                    sar.width,
+                    min(int(lines_per_block), sar.height - r0),
+                )
+                mask_values = (
+                    mask.read(1, window=window) if mask is not None else None
+                )
+                for j, (band, th) in enumerate(
+                    zip(intensity_bands, thresholds)
+                ):
+                    image = sar.read(band, window=window, masked=True)
+                    threshold = th.read(1, window=window, masked=True)
+                    x = np.asarray(image.data, dtype=np.float64)
+                    t = np.asarray(threshold.data, dtype=np.float64)
+                    good = (
+                        ~np.ma.getmaskarray(image)
+                        & ~np.ma.getmaskarray(threshold)
+                        & np.isfinite(x)
+                        & np.isfinite(t)
+                    )
+                    if threshold_nodata is not None:
+                        good &= t != threshold_nodata
+                    if mask_values is not None:
+                        good &= np.isfinite(mask_values) & (mask_values == 0)
+                    if intensity_scale == 'linear':
+                        good &= x > 0
+                        with np.errstate(divide='ignore', invalid='ignore'):
+                            x = 10 * np.log10(np.where(x > 0, x, np.nan))
+                    out = np.full(x.shape, 255, dtype=np.uint8)
+                    out[good] = (x[good] < t[good]).astype(np.uint8)
+                    dst.write(out, j + 1, window=window)
+                    stats[j]['water_pixels'] += int(np.count_nonzero(out == 1))
+                    stats[j]['valid_pixels'] += int(np.count_nonzero(good))
+        os.replace(tmp, output_path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    for row in stats:
+        row['water_percent'] = (
+            100 * row['water_pixels'] / row['valid_pixels']
+            if row['valid_pixels']
+            else None
+        )
+    report = dict(
+        output=str(output_path),
+        bands=stats,
+        threshold_units='dB',
+        intensity_scale=intensity_scale,
+        sar_nodata_path=(
+            str(sar_nodata_path) if sar_nodata_path is not None else None
+        ),
+        threshold_pixel_grid=bool(threshold_pixel_grid),
+    )
+    output_path.with_suffix('.metrics.json').write_text(
+        json.dumps(report, indent=2)
+    )
+    return report
+
+
 def run(cfg):
     """
     Run inital threshold with parameters in cfg dictionary
@@ -3153,16 +3622,36 @@ def run(cfg):
                 no_data=-50,
                 average_tile=average_threshold_flag,
             )
-                # fill_threshold_with_gdal(
-                #     threshold_array=dict_thres,
-                #     rows=height,
-                #     cols=width,
-                #     filename=thres_str,
-                #     outputdir=outputdir,
-                #     pol_list=pol_list,
-                #     filled_value=thres_max,
-                #     no_data=-50,
-                #     average_tile=average_threshold_flag)
+            # fill_threshold_with_gdal(
+            #     threshold_array=dict_thres,
+            #     rows=height,
+            #     cols=width,
+            #     filename=thres_str,
+            #     outputdir=outputdir,
+            #     pol_list=pol_list,
+            #     filled_value=thres_max,
+            #     no_data=-50,
+            #     average_tile=average_threshold_flag)
+
+    # This diagnostic reads and writes the full scene for every processing set.
+    if processing_cfg.debug_mode:
+        # Export per-band threshold candidates only for diagnostic runs.
+        # Output bands follow pol_list; no OR/AND fusion is performed.
+        extent_report = write_initial_water_extent(
+            intensity_path=filt_im_str,
+            threshold_paths=[
+                os.path.join(outputdir, f"intensity_threshold_filled_{p}.tif")
+                for p in pol_list
+            ],
+            output_path=os.path.join(outputdir, "initial_water_extent.tif"),
+            intensity_bands=list(range(1, len(pol_list) + 1)),
+            polarizations=pol_list,
+            sar_nodata_path=no_data_geotiff_path,
+            intensity_scale="linear",
+            threshold_pixel_grid=True,
+            lines_per_block=lines_per_block,
+        )
+        logger.info("Initial water extent: %s", extent_report)
 
     if processing_cfg.debug_mode:
 

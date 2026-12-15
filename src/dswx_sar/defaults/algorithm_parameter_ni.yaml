@@ -33,6 +33,69 @@ runconfig:
         hand:
             mask_value: 200
 
+        # Optional GUNW paths are mixed with GCOV in input_file_path.
+        # No GUNW: use the existing GCOV-only workflow even if enabled below.
+        gunw_coherence:
+            # Native posting is read from HDF5, not assumed to be 20/80 m.
+            source: unwrappedInterferogram
+            frequency: A
+            # auto prefers a co-pol shared with the matched GCOV frame.
+            polarization: auto
+            resampling: bilinear
+            mosaic_mode: first
+            # Coherence-specific filtering on the native 20 m grid,
+            # before resampling/mosaic. Use source: wrappedInterferogram.
+            filter:
+                enabled: False
+                # bregman, magnitude_mean, complex_mean
+                method: bregman
+                block_size: 1024
+                block_pad: 32
+                # Mean filters: odd window; low support keeps raw coherence.
+                window_size: 3
+                min_valid_fraction: 0.5
+                bregman:
+                    # Direct [0,1] domain; smaller lambda smooths MORE.
+                    lambda_value: 10.0
+                    max_num_iter: 250
+                    eps: 0.0001
+
+                adaptive_guided:
+                    guide_polarization: auto
+                    guide_units: linear
+                    small_size: 3
+                    large_size: 9
+                    eps: 0.0009
+                    edge_scale: 0.05
+                    min_valid_fraction: 0.5
+                    guide_limits: [-30, -5]
+
+            fuzzy:
+                enabled: False
+                # Low coherence -> water membership 1; high -> 0 (Z curve).
+                member_min: 0.2
+                member_max: 0.8
+            landcover_mask:
+                enabled: False
+                # threshold, raw_support (same class), or raw_support_pooled
+                method: threshold
+                # Remove water only where coherence >= threshold and
+                # WorldCover is one of these numeric class codes.
+                threshold: 0.12
+                worldcover_thresholds: []
+                worldcover_classes: [60]  # Bare / sparse vegetation
+                # Support methods include the center; pooled combines all selected classes.
+                window_size: 3
+                support_fraction: 0.7
+                min_valid_fraction: 0.5
+                save_diagnostics: True
+                db_weight:
+                    backscatter_polarization: auto
+                    backscatter_anchors: [-20.0, -8.0]
+                    coherence_thresholds: [0.4, 0.7]
+                    transition_width: 0.1
+                    membership_threshold: 0.8
+
         ocean_mask:
             # Flag to apply ocean mask
             mask_enabled: False
@@ -140,6 +203,24 @@ runconfig:
             tile_average: True
             line_per_block: 300
             threshold_scale: 'linear'
+            # Final threshold policy applied after the bimodal Gaussian fit.
+            final_gaussian_policy:
+                # If True (and adjust_if_nonoverlap is True), use the
+                # water_quantile of the low Gaussian when the two Gaussians
+                # are separated. If False, use the corrected crossing only.
+                enabled: True
+                # Quantile of the low (water) Gaussian used as the threshold
+                # when the two Gaussians do not overlap.
+                water_quantile: 0.95
+                # Action when the bimodal fit is invalid or no unique crossing
+                # exists within the bounds:
+                #   legacy: keep the KI/Otsu threshold
+                #   nan: reject the tile threshold (NaN)
+                invalid_fit_action: legacy
+                # Maximum allowed difference [dB] between the model crossing
+                # and the KI/Otsu threshold. Leave empty for no limit.
+                # 0.25 reproduces the previous behavior.
+                max_model_shift_db:
 
         fuzzy_value:
             line_per_block: 200
@@ -229,7 +310,31 @@ runconfig:
                 bm_coefficient: 0.7
                 surface_ratio: 0.1
 
+        # Optional final dry-to-IV addition from the secondary A/HH power and raw coherence mosaics.
+        clip7_iv:
+            enabled: false
+            db_bounds: [-16.25, -9.0]
+            coherence_bounds: [0.61, 0.68]
+
         inundated_vegetation:
+            # Independent BCC mode bypasses dual-pol ratio and fuzzy refinement.
+            method: dual_pol_ratio
+            backscatter_coherence_contrast:
+                # contrast preserves BCC; rectangle uses raw coherence + dB bounds.
+                detector: contrast
+                # Units of filtered_image, NOT the externally extracted TIFF.
+                input_units: power
+                db_bounds: [-14.359163, -9.006541]
+                coherence_bounds: [0.572295, 0.682170]
+                polarization: auto
+                raw_coherence_limits: [0.104386, 0.882302]
+                filtered_coherence_limits: [0.176475, 0.860684]
+                backscatter_db_limits: [-10.3224, -1.05914]
+                backscatter_min: 0.4
+                contrast_threshold: 0.2
+                raw_coherence_max: 0.6
+                # Optional aligned raster: positive=inside; 0/nodata=outside.
+                aoi_mask_path: ''
             # 'auto' determine the inundated vegetation availability
             # based on available cross-polarizations
             enabled: auto
@@ -305,11 +410,11 @@ runconfig:
                 cross_pol_fuzzy_mode: soft
                 cross_pol_weight: 0.5
                 cross_pol_soft_margin: 2.0
-            water_connectivity:
-                enabled: true
-                dz_max: 1.0
-                max_distance_pixels: 100
-                connectivity: 8
+                water_connectivity:
+                    enabled: true
+                    dz_max: 1.0
+                    max_distance_pixels: 100
+                    connectivity: 8
 
             filter:
                 enabled: True

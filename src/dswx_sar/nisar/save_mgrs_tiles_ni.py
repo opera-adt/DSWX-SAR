@@ -42,9 +42,10 @@ from dswx_sar.common._save_mgrs_tiles import (
     get_bounding_box_from_mgrs_tile_db,
     get_intersecting_mgrs_tiles_list,
     merge_pol_layers)
+from dswx_sar.nisar import clip7_iv, gunw_coherence
+from dswx_sar.nisar.backscatter_coherence_contrast import iv_enabled
 
 logger = logging.getLogger('dswx_sar')
-
 
 
 @dataclass(frozen=True)
@@ -524,20 +525,11 @@ def run(cfg):
     platform_str = platform
     resolution_str = str(int(resolution))
 
-    if inundated_vege_cfg.enabled == 'auto':
-        if cross_pol and co_pol:
-            total_inundated_vege_flag = True
-        else:
-            total_inundated_vege_flag = False
-        # update the IV flag
-        inundated_vege_cfg.enabled = total_inundated_vege_flag
-
-    else:
-        total_inundated_vege_flag = \
-            inundated_vege_cfg.enabled
+    total_inundated_vege_flag = iv_enabled(cfg)
+    inundated_vege_cfg.enabled = total_inundated_vege_flag
 
     inundated_vege_mosaic_flag = False
-    
+
     # Set merge_layer_flag and merge_pol_list based on pol_mode
     pol_set1 = pol_list
     pol_set2 = []
@@ -670,6 +662,69 @@ def run(cfg):
         operation='gt',
         value=0
     )
+
+    coherence_removed = None
+
+    if dswx_workflow == 'opera_dswx_ni' and gunw_coherence.enabled(
+        cfg, 'landcover_mask'
+    ):
+
+        if merge_layer_flag:
+            coherence_pol_keys = [
+                '_'.join(pol_set1),
+                '_'.join(pol_set2),
+            ]
+        else:
+            coherence_pol_keys = [
+                '_'.join(processing_cfg.polarizations),
+            ]
+
+        coherence_pol_keys = list(dict.fromkeys(coherence_pol_keys))
+
+        removal_paths = [
+            os.path.join(
+                scratch_dir,
+                f'gunw_coherence_removed_water_{key}.tif',
+            )
+            for key in coherence_pol_keys
+        ]
+
+        missing_paths = [
+            path for path in removal_paths if not os.path.isfile(path)
+        ]
+        if missing_paths:
+            raise FileNotFoundError(
+                "Coherence removal mask not found. "
+                "Rerun masking_with_ancillary and the following steps:\n"
+                + '\n'.join(missing_paths)
+            )
+
+        if len(removal_paths) == 1:
+            coherence_removed_path = removal_paths[0]
+        else:
+            coherence_removed_path = os.path.join(
+                scratch_dir,
+                f'gunw_coherence_removed_water_{pol_str}.tif',
+            )
+
+            merge_pol_layers(
+                removal_paths,
+                coherence_removed_path,
+                nodata_value=0,
+                scratch_dir=scratch_dir,
+            )
+
+        removed_is_1 = _dswx_sar_util._make_block_source(
+            coherence_removed_path,
+            operation='eq',
+            value=1,
+        )
+
+        coherence_removed = _dswx_sar_util._make_combined_mask(
+            'and',
+            removed_is_1,
+            water_is_0,
+        )
 
     no_data_raster = _dswx_sar_util._make_combined_mask(
         'or',
@@ -812,6 +867,58 @@ def run(cfg):
         logger.info('Ocean mask disabled')
         ocean_mask = None
 
+    # 6) Clip7 IV addition on the full-scene grid.
+    # Clip7 pixels are merged into the regular IV masks so that WTR, BWTR and
+    # CONF are all derived by the same rules as the dual-pol/BCC IV pixels.
+    clip7_add = None
+    clip7_metadata = {}
+    clip_options = getattr(processing_cfg, 'clip7_iv', None)
+    if (
+        dswx_workflow == 'opera_dswx_ni'
+        and clip_options is not None
+        and clip_options.enabled
+    ):
+        clip7_candidate_path = clip7_iv.prepare(cfg)
+        clip7_metadata = {
+            'CLIP7_IV_USED': clip7_candidate_path is not None,
+            'CLIP7_IV_METHOD': (
+                'A_HH_secondary_median_plus_minus_population_std'
+            ),
+            'CLIP7_IV_DB_BOUNDS': str(clip_options.db_bounds),
+            'CLIP7_IV_COHERENCE_BOUNDS': str(clip_options.coherence_bounds),
+        }
+        if clip7_candidate_path is not None:
+            clip7_iv.check_same_grid(
+                clip7_candidate_path, paths['final_water']
+            )
+            clip7_is_1 = _dswx_sar_util._make_block_source(
+                str(clip7_candidate_path), operation='eq', value=1
+            )
+            # Only non-water pixels outside the masked areas can become IV.
+            # save_dswx_product_blockwise writes IV last, so the layover/
+            # shadow, HAND, ocean and no-data masks are excluded here.
+            clip7_add = _dswx_sar_util._make_combined_mask(
+                'and', clip7_is_1, water_is_0
+            )
+            for excluded in (
+                layover_shadow_mask,
+                hand_mask,
+                ocean_mask,
+                no_data_raster,
+            ):
+                if excluded is not None:
+                    clip7_add = _dswx_sar_util._make_combined_mask(
+                        'and_not', clip7_add, excluded
+                    )
+            if inundated_vegetation is None:
+                inundated_vegetation = clip7_add
+            else:
+                inundated_vegetation = _dswx_sar_util._make_combined_mask(
+                    'or', inundated_vegetation, clip7_add
+                )
+    elif dswx_workflow == 'opera_dswx_ni':
+        clip7_metadata = {'CLIP7_IV_USED': False}
+
     if dswx_workflow == 'opera_dswx_ni':
 
         # WTR product
@@ -950,7 +1057,15 @@ def run(cfg):
                 high_ratio_and_nonwater,
                 wetland
             )
-
+            wetland_coherence_mask = (
+                _dswx_sar_util._make_combined_mask(
+                    'and',
+                    coherence_removed,
+                    wetland,
+                )
+                if coherence_removed is not None
+                else None
+            )
         else:
             wetland_nonwater = None
             wetland_water = None
@@ -959,7 +1074,24 @@ def run(cfg):
             wetland_dark_land_mask = None
             wetland_landcover_mask = None
             inundated_vegetation_conf = None
-
+            wetland_coherence_mask = None
+        if clip7_add is not None:
+            # Inside wetland, Clip7 pixels are already included in
+            # wetland_inundated_veg through inundated_vegetation.
+            clip7_conf = (
+                clip7_add
+                if wetland is None
+                else _dswx_sar_util._make_combined_mask(
+                    'and_not', clip7_add, wetland
+                )
+            )
+            inundated_vegetation_conf = (
+                clip7_conf
+                if inundated_vegetation_conf is None
+                else _dswx_sar_util._make_combined_mask(
+                    'or', inundated_vegetation_conf, clip7_conf
+                )
+            )
         # CONF product
         _dswx_sar_util.save_dswx_product_blockwise(
             water_is_1,
@@ -970,6 +1102,7 @@ def run(cfg):
             scratch_dir=scratch_dir,
             logger=logger,
             landcover_mask=landcover_mask,
+            coherence_mask=coherence_removed,
             bright_water_fill=bright_water_mask,
             dark_land_mask=dark_land_mask,
             inundated_vegetation_conf=inundated_vegetation_conf,
@@ -979,11 +1112,12 @@ def run(cfg):
             wetland_inundated_veg=wetland_inundated_veg,
             wetland_dark_land_mask=wetland_dark_land_mask,
             wetland_landcover_mask=wetland_landcover_mask,
+            wetland_coherence_mask=wetland_coherence_mask,
             layover_shadow_mask=layover_shadow_mask,
             hand_mask=hand_mask,
             ocean_mask=ocean_mask,
             no_data=no_data_raster,
-            is_conf=True
+            is_conf=True,
         )
 
         # DIAG product
@@ -1184,6 +1318,7 @@ def run(cfg):
 
                 # Crop full size of BWTR, WTR, CONF file
                 # and save them into MGRS tile grid
+                dswx_metadata_dict.update(clip7_metadata)
                 full_input_file_paths = [full_bwtr_water_set_path,
                                          full_wtr_water_set_path,
                                          full_conf_water_set_path,

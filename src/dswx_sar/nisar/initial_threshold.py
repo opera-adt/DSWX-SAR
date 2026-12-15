@@ -866,12 +866,14 @@ def _final_gaussian_threshold(first_mode, second_mode, bounds,
                               adjust_if_nonoverlap=True,
                               separation_low_q=None, separation_high_q=None,
                               water_q=0.95, policy_enabled=True):
-    """...
+    """Final policy matching the notebook's accepted-fit/crossing prerequisite.
+
     policy_enabled (initial_threshold.final_gaussian_policy.enabled) disables
     ONLY the quantile branch. Corrected crossings are still used when it is
     False; this is not the old baseline.
-    ..."""
-    f,s=sorted(...)
+    Bounds and quantized positive mode gap are checked without clipping.
+    """
+    f,s=sorted((np.asarray(first_mode,float),np.asarray(second_mode,float)),key=lambda z:z[0])
     enabled = bool(adjust_if_nonoverlap and policy_enabled)
     info=dict(policy=FINAL_GAUSSIAN_POLICY_VERSION,enabled=enabled,applied=False,
               accepted=False,method='rejected',reason=None,
@@ -2273,7 +2275,6 @@ def run_sub_block(intensity,
                 block_origin=block_origin,
                 threshold_scale=threshold_scale,
                 final_policy=final_policy,
-
             )
             threshold_values = np.atleast_1d(
                 np.asarray(intensity_threshold, dtype=float)

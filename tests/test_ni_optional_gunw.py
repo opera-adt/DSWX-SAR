@@ -23,8 +23,8 @@ from skimage.segmentation import watershed
 from dswx_sar.nisar import gunw_coherence as gc
 from dswx_sar.nisar import backscatter_coherence_contrast as bcc
 from dswx_sar.nisar.dswx_ni_runconfig import (
-    check_polarizations, DSWX_NI_SINGLE_FRAME_POL_DICT, load_validate_yaml,
-    wrap_namespace,
+    check_polarizations, DSWX_NI_POL_DICT, DSWX_NI_SINGLE_FRAME_POL_DICT,
+    load_validate_yaml, wrap_namespace,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -114,7 +114,9 @@ def test_no_gunw_fallback(tmp_path, pols, expected, iv_switch):
     # Must return before opening a reference raster, HDF5 or stale status.
     gc.mosaic(cfg, 'nonexistent.tif')
     assert not gc.enabled(cfg, 'fuzzy')
-    assert not gc.metadata(cfg, [])['GUNW_COHERENCE_USED']
+    meta = gc.metadata(cfg, [])
+    # GCOV-only runs do not write GUNW_COHERENCE_* keys.
+    assert not any(key.startswith('GUNW_COHERENCE_') for key in meta)
 
 
 def test_gunw_matching_rejects_wrong_frame(tmp_path):
@@ -243,9 +245,21 @@ def test_workflow_no_gunw_reaches_product_writer(tmp_path, pols, expected_iv):
     names = ['mosaic_gcov_frame', 'pre_processing', 'initial_threshold',
              'fuzzy_value_computation', 'region_growing', 'masking_with_ancillary',
              'refine_with_bimodality', 'detect_inundated_vegetation', 'save_mgrs_tiles_ni']
-    stages = {name: NS(run=lambda cfg, name=name: calls.append(name)) for name in names}
+
+    def stage(name):
+        def run(cfg):
+            calls.append(name)
+            # mosaic_gcov_frame.run() returns the polarization groups
+            # that have valid pixels.
+            if name == 'mosaic_gcov_frame':
+                return {frozenset(pols)}
+        return NS(run=run)
+
+    stages = {name: stage(name) for name in names}
     fn = function_from_file('src/dswx_sar/dswx_ni.py', 'dswx_ni_workflow',
-                            dict(time=time, logger=logging.getLogger(__name__), **stages))
+                            dict(time=time, logger=logging.getLogger(__name__),
+                                 iv_enabled=bcc.iv_enabled,
+                                 DSWX_NI_POL_DICT=DSWX_NI_POL_DICT, **stages))
     fn(cfg)
     assert calls[-1] == 'save_mgrs_tiles_ni'
     assert ('detect_inundated_vegetation' in calls) is expected_iv

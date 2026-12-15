@@ -203,6 +203,24 @@ runconfig:
             tile_average: True
             line_per_block: 300
             threshold_scale: 'linear'
+            # Final threshold policy applied after the bimodal Gaussian fit.
+            final_gaussian_policy:
+                # If True (and adjust_if_nonoverlap is True), use the
+                # water_quantile of the low Gaussian when the two Gaussians
+                # are separated. If False, use the corrected crossing only.
+                enabled: True
+                # Quantile of the low (water) Gaussian used as the threshold
+                # when the two Gaussians do not overlap.
+                water_quantile: 0.95
+                # Action when the bimodal fit is invalid or no unique crossing
+                # exists within the bounds:
+                #   legacy: keep the KI/Otsu threshold
+                #   nan: reject the tile threshold (NaN)
+                invalid_fit_action: legacy
+                # Maximum allowed difference [dB] between the model crossing
+                # and the KI/Otsu threshold. Leave empty for no limit.
+                # 0.25 reproduces the previous behavior.
+                max_model_shift_db:
 
         fuzzy_value:
             line_per_block: 200

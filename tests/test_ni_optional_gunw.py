@@ -382,3 +382,10 @@ def test_clip7_from_workflow_mosaics(tmp_path):
     assert clip7_iv.prepare(cfg) is None
     cfg.groups.input_file_group.gunw_file_path = []
     assert clip7_iv.prepare(cfg) is None
+
+def test_gcov_without_product_type_is_classified_by_group(tmp_path):
+    a = h5_input(tmp_path / 'a.h5', 'GCOV')
+    with h5py.File(a, 'a') as src:
+        del src[gc.IDENTIFICATION + '/productType']
+    gcov, gunw, matches = gc.split_inputs([a])
+    assert (gcov, gunw, matches) == ([a], [], {})

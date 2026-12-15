@@ -15,6 +15,7 @@ from skimage.filters import (threshold_otsu,
                              threshold_multiotsu)
 import gc
 from sklearn.mixture import GaussianMixture
+from skimage.segmentation import watershed
 from scipy.stats import gaussian_kde
 from threadpoolctl import threadpool_limits
 
@@ -1028,12 +1029,6 @@ def estimate_bimodality(array,
         ad_max = np.nanmax(ads)
 
     return sigma_max, ad_max
-
-
-import cv2
-import numpy as np
-from scipy import ndimage
-from skimage.segmentation import watershed
 
 
 def label_water_with_narrow_connections_split(

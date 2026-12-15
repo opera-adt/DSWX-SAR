@@ -110,39 +110,13 @@ def prepare(cfg):
     return output
 
 
-class TileAddition:
-    def __init__(self, paths):
-        self.paths = paths
-        self.add = None
-
-    def apply(self, layer, ds):
-        band = ds.GetRasterBand(1)
-        data = band.ReadAsArray()
-        if layer == 'WTR':
-            yes = np.zeros(data.shape, dtype=bool)
-            no = np.zeros_like(yes)
-            for path in self.paths:
-                src = gdal.Open(str(path))
-                mem = gdal.GetDriverByName('MEM').Create('', ds.RasterXSize,
-                    ds.RasterYSize, 1, gdal.GDT_Byte)
-                mem.SetProjection(ds.GetProjection())
-                mem.SetGeoTransform(ds.GetGeoTransform())
-                target = mem.GetRasterBand(1)
-                target.SetNoDataValue(255)
-                target.Fill(255)
-                err = gdal.ReprojectImage(src, mem, None, None, gdal.GRA_NearestNeighbour)
-                if err != 0:
-                    raise RuntimeError(f'Could not align clip7 candidate: {path}')
-                candidate = target.ReadAsArray()
-                yes |= candidate == 1
-                no |= candidate == 0
-            self.add = (data == 0) & yes & ~no
-            data[self.add] = 3
-        elif layer == 'BWTR':
-            data[self.add & (data < 250)] = 1
-        elif layer == 'CONF':
-            eligible = self.add & (data < 250)
-            wetland = (data >= 30) & (data < 40)
-            data[eligible & wetland] = 35
-            data[eligible & ~wetland] = 3
-        band.WriteArray(data)
+def check_same_grid(candidate_path, reference_path):
+    """Raise if the Clip7 candidate is not on the final water-map grid."""
+    candidate, reference = (gdal.Open(str(p)) for p in (candidate_path, reference_path))
+    if (not candidate or not reference
+            or candidate.GetGeoTransform() != reference.GetGeoTransform()
+            or (candidate.RasterXSize, candidate.RasterYSize)
+            != (reference.RasterXSize, reference.RasterYSize)
+            or not candidate.GetSpatialRef().IsSame(reference.GetSpatialRef())):
+        raise ValueError(f'Clip7 candidate {candidate_path} is not on the grid of '
+                         f'{reference_path}; rerun mosaic_gcov_frame.')

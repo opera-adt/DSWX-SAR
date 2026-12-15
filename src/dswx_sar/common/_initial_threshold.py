@@ -290,6 +290,7 @@ class TileSelection:
             Returns True if the tile's intensity distribution is bimodal,
             and False otherwise.
         """
+        chini_fit_invalid = None
         metric_obj = _refine_with_bimodality.BimodalityMetrics(
             intensity,
             hist_min=-32.0,
@@ -446,9 +447,7 @@ class TileSelection:
         metric["chini_fit_attempts"] = getattr(metric_obj, "fit_attempts", [])
 
         metric["chini_fit_invalid"] = (
-            bool(chini_fit_invalid)
-            if "chini_fit_invalid" in locals()
-            else None
+            None if chini_fit_invalid is None else bool(chini_fit_invalid)
         )
         return select_flag, metric
     def get_water_portion_mask(self, water_mask):

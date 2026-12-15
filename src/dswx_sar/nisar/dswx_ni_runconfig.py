@@ -899,6 +899,12 @@ class RunConfig:
         if coherence_cfg['fuzzy']['member_min'] >= coherence_cfg['fuzzy']['member_max']:
             raise ValueError('gunw_coherence.fuzzy.member_min must be less than member_max.')
         coherence_filter_options(wrap_namespace(coherence_cfg))
+        iv_cfg = algorithm_cfg['runconfig']['processing']['inundated_vegetation']
+        if (iv_cfg.get('method') == 'backscatter_coherence_contrast'
+                and not gunw_files):
+            logger.warning(
+                'inundated_vegetation.method is backscatter_coherence_contrast '
+                'but no GUNW input was given; falling back to dual_pol_ratio.')
 
         # Check if input files have the requested polarizations and
         # sort the order of the polarizations.

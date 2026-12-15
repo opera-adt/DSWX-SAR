@@ -76,13 +76,15 @@ def split_inputs(paths):
     identities = {}
     for path in sorted(set(paths)):
         with open_h5(path) as src:
-            if f'{IDENTIFICATION}/productType' not in src:
-                raise ValueError(f'Missing NISAR identification/productType: {path}')
-            product = _text(src[f'{IDENTIFICATION}/productType'][()])
-            if product not in products:
-                raise ValueError(f'Unsupported input product {product}: {path}')
-            if f'/science/LSAR/{product}' not in src:
-                raise ValueError(f'Missing {product} data group: {path}')
+            # Classify by the data group so that GCOV files without
+            # identification/productType (older or simulated products)
+            # still follow the GCOV-only workflow.
+            if '/science/LSAR/GUNW' in src:
+                product = 'GUNW'
+            elif '/science/LSAR/GCOV' in src:
+                product = 'GCOV'
+            else:
+                raise ValueError(f'Unsupported input (no GCOV/GUNW group): {path}')
             products[product].append(path)
             # Preserve the GCOV-only path: extra InSAR matching metadata is
             # required only when GUNW is actually supplied.
@@ -716,9 +718,9 @@ def coherent_land_membership(
     backscatter_db = np.asarray(backscatter_db, dtype=float)
 
     if coherence.shape != backscatter_db.shape:
-        raise ValueError("두 입력의 shape이 같아야 합니다.")
+        raise ValueError("Both inputs must have the same shape.")
     if transition_width <= 0:
-        raise ValueError("transition_width는 양수여야 합니다.")
+        raise ValueError("transition_width must be positive.")
 
     # Between anchors: linear interpolation.
     # Outside anchors: retain the nearest endpoint threshold.
@@ -871,7 +873,7 @@ def mask_water(cfg, water_path, landcover_path, record=True):
         diagnostics = {}
         previous_removed = None
 
-        # record=False: 후속 단계에서 최초 제거 이력까지 유지
+        # record=False: keep the pixels removed in the earlier pass as well
         if not record and os.path.exists(diagnostic_paths['removed']):
             previous_removed = stack.enter_context(
                 rasterio.open(diagnostic_paths['removed'])
@@ -886,10 +888,10 @@ def mask_water(cfg, water_path, landcover_path, record=True):
                     'Previous coherence removal mask and water grids differ.'
                 )
 
-        # 모든 방법에서 제거 mask를 항상 저장
+        # Always save the removed-water mask, for every method.
         diagnostic_keys = ['removed']
 
-        # support/coverage는 raw-support 방법에서만 계산됨
+        # support/coverage are computed only for the raw-support methods.
         if use_raw and settings['save_diagnostics']:
             diagnostic_keys.extend(['support', 'coverage'])
 
@@ -995,8 +997,12 @@ def metadata(cfg, gcov_paths):
               'GUNW_COHERENCE_FILTER_APPLIED': False,
               'GUNW_COHERENCE_RAW_SUPPORT_USED': False}
     from dswx_sar.nisar.backscatter_coherence_contrast import requested, iv_enabled
-    result['IV_METHOD'] = ('backscatter_coherence_contrast' if requested(cfg) else
-                           'dual_pol_ratio') if iv_enabled(cfg) else 'disabled'
+    iv_method = ('backscatter_coherence_contrast' if requested(cfg) else
+                 'dual_pol_ratio') if iv_enabled(cfg) else 'disabled'
+    # GCOV-only run: do not add GUNW_COHERENCE_* keys to the product metadata.
+    if not getattr(cfg.groups.input_file_group, 'gunw_file_path', []):
+        return {'IV_METHOD': iv_method}
+    result['IV_METHOD'] = iv_method
     if not (enabled(cfg, 'fuzzy') or enabled(cfg, 'landcover_mask') or requested(cfg)):
         return result
     with open(_status_path(cfg)) as stream:

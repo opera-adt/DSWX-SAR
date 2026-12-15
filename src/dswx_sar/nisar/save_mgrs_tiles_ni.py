@@ -43,6 +43,7 @@ from dswx_sar.common._save_mgrs_tiles import (
     get_intersecting_mgrs_tiles_list,
     merge_pol_layers)
 from dswx_sar.nisar import clip7_iv, gunw_coherence
+from dswx_sar.nisar.backscatter_coherence_contrast import iv_enabled
 
 logger = logging.getLogger('dswx_sar')
 
@@ -154,8 +155,7 @@ def crop_and_save_mgrs_tile_spacing(
         interpolation_method='nearest',
         num_threads=2,
         warp_memory_limit_mb=512,
-        gdal_cachemax_mb=512,
-        tile_addition=None, layer=None):
+        gdal_cachemax_mb=512):
     """Crop the product along the MGRS tile grid and
     save it as a Cloud-Optimized GeoTIFF (COG).
 
@@ -250,8 +250,6 @@ def crop_and_save_mgrs_tile_spacing(
                 f'{output_tif_file_path}'
             )
 
-        if tile_addition is not None and layer != 'DIAG':
-            tile_addition.apply(layer, out_ds)
         out_ds.FlushCache()
         out_ds = None
 
@@ -528,7 +526,6 @@ def run(cfg):
     platform_str = platform
     resolution_str = str(int(resolution))
 
-    from dswx_sar.nisar.backscatter_coherence_contrast import iv_enabled
     total_inundated_vege_flag = iv_enabled(cfg)
     inundated_vege_cfg.enabled = total_inundated_vege_flag
 
@@ -700,9 +697,8 @@ def run(cfg):
         ]
         if missing_paths:
             raise FileNotFoundError(
-                "Coherence removal mask가 없습니다. "
-                "제거 mask 저장 코드를 수정한 뒤 ancillary masking과 "
-                "후속 단계를 다시 실행하세요:\n"
+                "Coherence removal mask not found. "
+                "Rerun masking_with_ancillary and the following steps:\n"
                 + '\n'.join(missing_paths)
             )
 
@@ -874,6 +870,45 @@ def run(cfg):
         logger.info('Ocean mask disabled')
         ocean_mask = None
 
+    # 6) Clip7 IV addition on the full-scene grid.
+    # Clip7 pixels are merged into the regular IV masks so that WTR, BWTR and
+    # CONF are all derived by the same rules as the dual-pol/BCC IV pixels.
+    clip7_add = None
+    clip7_metadata = {}
+    clip_options = getattr(processing_cfg, 'clip7_iv', None)
+    if (dswx_workflow == 'opera_dswx_ni' and clip_options is not None
+            and clip_options.enabled):
+        clip7_candidate_path = clip7_iv.prepare(cfg)
+        clip7_metadata = {
+            'CLIP7_IV_USED': clip7_candidate_path is not None,
+            'CLIP7_IV_METHOD':
+                'A_HH_secondary_median_plus_minus_population_std',
+            'CLIP7_IV_DB_BOUNDS': str(clip_options.db_bounds),
+            'CLIP7_IV_COHERENCE_BOUNDS': str(clip_options.coherence_bounds),
+        }
+        if clip7_candidate_path is not None:
+            clip7_iv.check_same_grid(clip7_candidate_path,
+                                     paths['final_water'])
+            clip7_is_1 = _dswx_sar_util._make_block_source(
+                str(clip7_candidate_path), operation='eq', value=1)
+            # Only non-water pixels outside the masked areas can become IV.
+            # save_dswx_product_blockwise writes IV last, so the layover/
+            # shadow, HAND, ocean and no-data masks are excluded here.
+            clip7_add = _dswx_sar_util._make_combined_mask(
+                'and', clip7_is_1, water_is_0)
+            for excluded in (layover_shadow_mask, hand_mask,
+                             ocean_mask, no_data_raster):
+                if excluded is not None:
+                    clip7_add = _dswx_sar_util._make_combined_mask(
+                        'and_not', clip7_add, excluded)
+            if inundated_vegetation is None:
+                inundated_vegetation = clip7_add
+            else:
+                inundated_vegetation = _dswx_sar_util._make_combined_mask(
+                    'or', inundated_vegetation, clip7_add)
+    elif dswx_workflow == 'opera_dswx_ni':
+        clip7_metadata = {'CLIP7_IV_USED': False}
+
     if dswx_workflow == 'opera_dswx_ni':
 
         # WTR product
@@ -1025,7 +1060,17 @@ def run(cfg):
             wetland_dark_land_mask = None
             wetland_landcover_mask = None
             inundated_vegetation_conf = None
-            wetland_coherence_mask = None  # 추가
+            wetland_coherence_mask = None
+        if clip7_add is not None:
+            # Inside wetland, Clip7 pixels are already included in
+            # wetland_inundated_veg through inundated_vegetation.
+            clip7_conf = (clip7_add if wetland is None else
+                          _dswx_sar_util._make_combined_mask(
+                              'and_not', clip7_add, wetland))
+            inundated_vegetation_conf = (
+                clip7_conf if inundated_vegetation_conf is None else
+                _dswx_sar_util._make_combined_mask(
+                    'or', inundated_vegetation_conf, clip7_conf))
         # CONF product
         _dswx_sar_util.save_dswx_product_blockwise(
             water_is_1,
@@ -1187,9 +1232,6 @@ def run(cfg):
 
     if dswx_workflow == 'opera_dswx_ni':
 
-        clip_options = getattr(processing_cfg, 'clip7_iv', None)
-        candidate = clip7_iv.prepare(cfg) if clip_options and clip_options.enabled else None
-
         for mgrs_num_id, mgrs_tile_id in enumerate(unique_mgrs_tile_list):
 
             logger.info(f'MGRS tile {mgrs_num_id + 1}: {mgrs_tile_id}')
@@ -1255,20 +1297,20 @@ def run(cfg):
 
                 # Crop full size of BWTR, WTR, CONF file
                 # and save them into MGRS tile grid
-                addition = None
-                if candidate is not None:
-                    addition = clip7_iv.TileAddition([candidate])
-                    dswx_metadata_dict.update({
-                        'CLIP7_IV_METHOD': 'A_HH_secondary_median_plus_minus_population_std',
-                        'CLIP7_IV_DB_BOUNDS': str(clip_options.db_bounds),
-                        'CLIP7_IV_COHERENCE_BOUNDS': str(clip_options.coherence_bounds),
-                    })
-                for layer, full_input_file_path, output_file_path in [
-                    ('WTR', full_wtr_water_set_path, output_mgrs_wtr),
-                    ('BWTR', full_bwtr_water_set_path, output_mgrs_bwtr),
-                    ('CONF', full_conf_water_set_path, output_mgrs_conf),
-                    ('DIAG', full_diag_water_set_path, output_mgrs_diag),
-                ]:
+                dswx_metadata_dict.update(clip7_metadata)
+                full_input_file_paths = [full_bwtr_water_set_path,
+                                         full_wtr_water_set_path,
+                                         full_conf_water_set_path,
+                                         full_diag_water_set_path]
+
+                output_file_paths = [output_mgrs_bwtr,
+                                     output_mgrs_wtr,
+                                     output_mgrs_conf,
+                                     output_mgrs_diag]
+
+                for full_input_file_path, output_file_path in zip(
+                    full_input_file_paths, output_file_paths
+                ):
                     crop_and_save_mgrs_tile_spacing(
                         source_tif_path=full_input_file_path,
                         output_dir_path=sas_outputdir,
@@ -1280,8 +1322,7 @@ def run(cfg):
                         metadata=dswx_metadata_dict,
                         cog_compression=output_imagery_compression,
                         cog_nbits=output_imagery_nbits,
-                        interpolation_method='nearest',
-                        tile_addition=addition, layer=layer)
+                        interpolation_method='nearest')
 
                 if browse_image_flag:
                     _dswx_sar_util.create_browse_image(

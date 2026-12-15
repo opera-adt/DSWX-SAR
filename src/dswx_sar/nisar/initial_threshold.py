@@ -4,6 +4,7 @@ import mimetypes
 import os
 import time
 
+from types import SimpleNamespace
 import numpy as np
 from joblib import Parallel, delayed
 from osgeo import gdal
@@ -824,22 +825,54 @@ def classify_from_reference(
 
 
 FINAL_GAUSSIAN_POLICY_VERSION = 'corrected-crossing-hybrid-v2'
+# Defaults used when the runconfig has no final_gaussian_policy block.
+FINAL_GAUSSIAN_POLICY_DEFAULTS = dict(
+    enabled=True,
+    water_quantile=0.95,
+    invalid_fit_action='legacy',
+    max_model_shift_db=None,
+)
+
+
+def get_final_gaussian_policy(threshold_cfg):
+    """Read initial_threshold.final_gaussian_policy with defaults.
+
+    Parameters
+    ----------
+    threshold_cfg : SimpleNamespace
+        processing.initial_threshold section of the runconfig.
+
+    Returns
+    -------
+    policy : SimpleNamespace
+        enabled, water_quantile, invalid_fit_action, max_model_shift_db
+    """
+    user_cfg = getattr(threshold_cfg, 'final_gaussian_policy', None)
+    values = dict(FINAL_GAUSSIAN_POLICY_DEFAULTS)
+    if user_cfg is not None:
+        for key in values:
+            value = getattr(user_cfg, key, None)
+            if value is not None:
+                values[key] = value
+    if values['invalid_fit_action'] not in ('legacy', 'nan'):
+        raise ValueError('final_gaussian_policy.invalid_fit_action must be '
+                         'legacy or nan.')
+    if not 0.5 < float(values['water_quantile']) < 1:
+        raise ValueError('final_gaussian_policy.water_quantile must be in (0.5, 1).')
+    return SimpleNamespace(**values)
+
 
 def _final_gaussian_threshold(first_mode, second_mode, bounds,
                               adjust_if_nonoverlap=True,
                               separation_low_q=None, separation_high_q=None,
-                              water_q=0.95):
-    """Final policy matching the notebook's accepted-fit/crossing prerequisite.
-
-    The environment switch disables ONLY the quantile branch. Corrected
-    crossings are still used when it is zero; this is not the old baseline.
-    Bounds and quantized positive mode gap are checked without clipping.
-    """
-    f,s=sorted((np.asarray(first_mode,float),np.asarray(second_mode,float)),key=lambda z:z[0])
-    switch=os.environ.get('DSWX_HYBRID_NONOVERLAP','1').strip().lower()
-    if switch not in ('0','1','false','true'):
-        raise ValueError('DSWX_HYBRID_NONOVERLAP must be 0 or 1')
-    enabled=bool(adjust_if_nonoverlap and switch in ('1','true'))
+                              water_q=0.95, policy_enabled=True):
+    """...
+    policy_enabled (initial_threshold.final_gaussian_policy.enabled) disables
+    ONLY the quantile branch. Corrected crossings are still used when it is
+    False; this is not the old baseline.
+    ..."""
+    f,s=sorted(...)
+    enabled = bool(adjust_if_nonoverlap and policy_enabled)
     info=dict(policy=FINAL_GAUSSIAN_POLICY_VERSION,enabled=enabled,applied=False,
               accepted=False,method='rejected',reason=None,
               crossing_threshold_db=None,separated=None,separation_gap_db=None,
@@ -897,6 +930,7 @@ def determine_threshold(
         block_ij=None,
         block_origin=None,
         threshold_scale=None,
+        final_policy=None,
         ):
     """Compute the thresholds and peak values for left Gaussian
     from intensity image for given candidate coordinates.
@@ -948,6 +982,10 @@ def determine_threshold(
         threshold as the value at the specified percentile of the higher
         distribution. This adjustment ensures that the threshold aligns
         with the desired percentile position within the distribution.
+    final_policy: SimpleNamespace, optional
+        initial_threshold.final_gaussian_policy options returned by
+        get_final_gaussian_policy(). If None, the defaults in
+        FINAL_GAUSSIAN_POLICY_DEFAULTS are used.
 
     Returns
     -------
@@ -958,6 +996,8 @@ def determine_threshold(
     """
     TILE_RELAX = True   # set True to enable tile-wise relaxed threshold
 
+    if final_policy is None:
+        final_policy = SimpleNamespace(**FINAL_GAUSSIAN_POLICY_DEFAULTS)
     if bounds is None:
         bounds = [-20, -13]
     if max_intensity_histogram == -1000:
@@ -1320,13 +1360,18 @@ def determine_threshold(
                     threshold_model, mode_lower = _threshold_from_bimodal_fit(
                         first_mode, second_mode, bounds=bounds, p_low=0.98, p_high=0.02
                     )
-
-                    model_intersection_used = True
-
-                    # Accept the validated corrected crossing regardless of KI/Otsu seed distance.
-                    threshold = threshold_model
-                    modevalue = mode_lower
-                    model_intersection_used = True
+                    # max_model_shift_db = None: accept the validated
+                    # crossing regardless of the KI/Otsu seed distance.
+                    # A number (e.g. 0.25) restores the previous guard.
+                    max_shift = final_policy.max_model_shift_db
+                    model_shift = abs(threshold_model - threshold)
+                    if max_shift is None or model_shift <= max_shift:
+                        threshold = threshold_model
+                        modevalue = mode_lower
+                        model_intersection_used = True
+                    else:
+                        model_intersection_used = False
+                        modevalue = float(tau_mode_left)
                     idx_threshold = np.searchsorted(intensity_bins, threshold)
                     idx_threshold = int(np.clip(idx_threshold, 0, max(0, len(intensity_bins) - 1)))
                     threshold_after_model_intersection = _safe_float(threshold)
@@ -1804,14 +1849,27 @@ def determine_threshold(
         if threshold_scale == 'db':
             threshold_before_final_policy = _safe_float(threshold)
             if optimization and bimodal_fit_valid:
-                threshold, modevalue_final, hybrid_nonoverlap_info = _final_gaussian_threshold(
+                (candidate_threshold, candidate_mode,
+                 hybrid_nonoverlap_info) = _final_gaussian_threshold(
                     first_mode, second_mode, bounds,
                     adjust_if_nonoverlap=adjust_if_nonoverlap,
                     separation_low_q=adjust_thresh_low_dist_percent,
                     separation_high_q=adjust_thresh_high_dist_percent,
-                    water_q=0.95)
+                    water_q=final_policy.water_quantile,
+                    policy_enabled=final_policy.enabled)
             else:
+                candidate_threshold, candidate_mode = np.nan, np.nan
+
+            if np.isfinite(candidate_threshold):
+                threshold, modevalue_final = candidate_threshold, candidate_mode
+            elif final_policy.invalid_fit_action == 'nan':
                 threshold, modevalue_final = np.nan, np.nan
+            else:
+                # 'legacy': keep the KI/Otsu threshold and mode from the
+                # earlier stages; the margin guard below still applies.
+                hybrid_nonoverlap_info['method'] = 'legacy_fallback'
+            hybrid_nonoverlap_info['invalid_fit_action'] = \
+                final_policy.invalid_fit_action
             hybrid_nonoverlap_info['threshold_before'] = threshold_before_final_policy
             idx_threshold = int(np.clip(
                 np.searchsorted(intensity_bins, threshold),
@@ -2009,6 +2067,7 @@ def run_sub_block(intensity,
     adjust_threshold_flag = threshold_cfg.adjust_if_nonoverlap
     low_dist_percentile = threshold_cfg.low_dist_percentile
     high_dist_percentile = threshold_cfg.high_dist_percentile
+    final_policy = get_final_gaussian_policy(threshold_cfg)
 
     # water cfg
     water_cfg = processing_cfg.reference_water
@@ -2213,6 +2272,8 @@ def run_sub_block(intensity,
                 block_ij=block_ij,
                 block_origin=block_origin,
                 threshold_scale=threshold_scale,
+                final_policy=final_policy,
+
             )
             threshold_values = np.atleast_1d(
                 np.asarray(intensity_threshold, dtype=float)

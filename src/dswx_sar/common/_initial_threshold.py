@@ -1,11 +1,13 @@
 import copy
 import logging
 import os
+import json
 import time
 
-import numpy as np
 from joblib import Parallel, delayed
+import numpy as np
 from osgeo import gdal
+from pathlib import Path
 from scipy import interpolate, ndimage
 from scipy.interpolate import Rbf
 from scipy.optimize import curve_fit
@@ -13,16 +15,11 @@ from scipy.signal import find_peaks
 from scipy.stats import norm
 from skimage.filters import threshold_multiotsu, threshold_otsu
 
-from dswx_sar.common import _dswx_sar_util, _refine_with_bimodality
-from dswx_sar.common import (_region_growing)
-
+from dswx_sar.common import (_dswx_sar_util,
+                             _refine_with_bimodality,
+                             _region_growing)
 
 logger = logging.getLogger('dswx_sar')
-
-
-import json
-from pathlib import Path
-import numpy as np
 
 
 def _debug_safe_float(x):
@@ -1740,12 +1737,6 @@ def fill_threshold_with_gdal(threshold_array,
         Whether to save final full-resolution raster as COG.
         Set False for temporary delta rasters.
     """
-
-    import os
-    import numpy as np
-    from osgeo import gdal
-    from scipy import ndimage, interpolate
-
     def _fill_nan_nearest_regular_grid(z, no_data_value=-50):
         """
         Fill NaNs in a regular 2D grid using nearest valid cell.

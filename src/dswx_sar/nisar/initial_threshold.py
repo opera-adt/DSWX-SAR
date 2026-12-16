@@ -1,38 +1,39 @@
 import copy
+import hashlib
+import json
 import logging
 import mimetypes
 import os
+import tempfile
 import time
-
+from contextlib import ExitStack
+from pathlib import Path
 from types import SimpleNamespace
+
 import numpy as np
+import rasterio
 from joblib import Parallel, delayed
 from osgeo import gdal
-from scipy import interpolate, ndimage
-from scipy.interpolate import Rbf
+from rasterio.windows import Window
+from scipy.ndimage import binary_dilation, binary_erosion, gaussian_filter1d
 from scipy.optimize import curve_fit
-from scipy.signal import find_peaks
 from scipy.stats import norm
 from skimage.filters import threshold_multiotsu, threshold_otsu
-from scipy.ndimage import gaussian_filter1d
 
 from dswx_sar.common import (
     _dswx_sar_util,
     _generate_log,
     _initial_threshold,
-    _refine_with_bimodality,
-    _region_growing)
-
+    _region_growing,
+)
 from dswx_sar.nisar.dswx_ni_runconfig import (
     DSWX_NI_POL_DICT,
+    RunConfig,
     _get_parser,
-    RunConfig)
+)
 
 
 logger = logging.getLogger('dswx_sar')
-
-import json
-from pathlib import Path
 
 
 def _safe_float(x):
@@ -81,8 +82,6 @@ def _array_summary(a):
         })
 
     return out
-
-import hashlib
 
 
 def _array_hash(a, round_decimals=3, sort_values=True):
@@ -281,9 +280,6 @@ def _write_stage_record(out_dir, record):
     path = out_dir / "stage_manifest.jsonl"
     with open(path, "a") as f:
         f.write(json.dumps(record, sort_keys=True) + "\n")
-
-import json
-from pathlib import Path
 
 
 def _json_safe(v):
@@ -551,8 +547,6 @@ def _tile_relaxed_threshold_from_boundary(
       - Check boundary band looks like water; if yes, allow a limited lift
     Returns updated tau (>= tau_strict), or tau_strict if not enough evidence.
     """
-    from scipy.ndimage import binary_dilation, binary_erosion, distance_transform_edt
-
     strict = intensity_tile_db < tau_strict
     if np.sum(strict) == 0 or np.sum(~strict) == 0:
         return tau_strict
@@ -3020,14 +3014,6 @@ def write_initial_water_extent(
     The output always receives SAR georeferencing. Per-band water percentages
     use that band's valid pixels; this is NOT a fused final DSWx water product.
     """
-    import json
-    import os
-    import tempfile
-    from pathlib import Path
-    from contextlib import ExitStack
-    import numpy as np
-    import rasterio
-    from rasterio.windows import Window
 
     intensity_path = Path(intensity_path)
     if isinstance(threshold_paths, (str, Path)):

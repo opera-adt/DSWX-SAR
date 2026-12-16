@@ -6,8 +6,12 @@ imports the full GDAL workflow; their numerical dependencies are not mocked.
 """
 
 import ast
+import json
 import logging
+import sys
+import time
 from pathlib import Path
+from types import ModuleType
 from types import SimpleNamespace as NS
 
 import cv2
@@ -20,12 +24,12 @@ from ruamel.yaml import YAML
 from scipy import ndimage
 from skimage.segmentation import watershed
 
-from dswx_sar.nisar import gunw_coherence as gc
 from dswx_sar.nisar import backscatter_coherence_contrast as bcc
+from dswx_sar.nisar import gunw_coherence as gc
 from dswx_sar.nisar.dswx_ni_runconfig import (
-    check_polarizations,
     DSWX_NI_POL_DICT,
     DSWX_NI_SINGLE_FRAME_POL_DICT,
+    check_polarizations,
     load_validate_yaml,
     wrap_namespace,
 )
@@ -168,10 +172,8 @@ def test_no_gunw_fallback(tmp_path, pols, expected, iv_switch):
     gc.mosaic(cfg, 'nonexistent.tif')
     assert not gc.enabled(cfg, 'fuzzy')
     meta = gc.metadata(cfg, [])
-
     assert meta['GUNW_INPUT_PROVIDED'] is False
     assert meta['GUNW_USED'] is False
-
     # GCOV-only runs do not write GUNW_COHERENCE_* keys.
     assert not any(key.startswith('GUNW_COHERENCE_') for key in meta)
 
@@ -358,7 +360,6 @@ def test_missing_coherence_mask_never_marks_all_wetland():
     'pols,expected_iv', [(('VV', 'VH'), True), (('VV',), False)]
 )
 def test_workflow_no_gunw_reaches_product_writer(tmp_path, pols, expected_iv):
-    import time
 
     cfg = config(tmp_path, pols)
     proc = cfg.groups.processing
@@ -428,8 +429,6 @@ def test_matching_preserves_gcov_only_metadata_requirements(
 
 
 def test_bcc_uses_each_matching_power_band(tmp_path, monkeypatch):
-    import sys
-    from types import ModuleType
 
     # Import only these two pure helpers rather than their GDAL-dependent
     # modules. BCC, HDF5, raster reads/writes and grid checks remain real.
@@ -524,7 +523,6 @@ def test_mosaic_first_and_mean_numerical_contract(tmp_path, mode, raw):
 
 def test_clip7_from_workflow_mosaics(tmp_path):
     from dswx_sar.nisar import clip7_iv
-
     cfg = config(tmp_path, ('HH',), method='dual_pol_ratio')
     proc = cfg.groups.processing
     proc.clip7_iv.enabled = True
@@ -586,13 +584,55 @@ def test_metadata_gunw_provided_but_stages_disabled(tmp_path):
     assert meta['GUNW_USED'] is False
 
 
-@pytest.mark.parametrize('include,expected', [
-    (True, 'OPERA_L3_DSWx-NI_T11SLT_20260101T000000Z_20261215T120000Z_NISAR_30_v0.1'),
-    (False, 'OPERA_L3_DSWx-NI_T11SLT_20260101T000000Z_NISAR_30_v0.1'),
-])
+@pytest.mark.parametrize(
+    'tile_gcov,expected', [('a.h5', True), ('b.h5', False)]
+)
+def test_metadata_gunw_used_follows_tile_sources(
+    tmp_path, tile_gcov, expected
+):
+    cfg = config(tmp_path, ('VV', 'VH'), method='dual_pol_ratio')
+    cfg.groups.input_file_group.gunw_file_path = ['gunw.h5']
+    cfg.groups.processing.gunw_coherence.fuzzy.enabled = True
+    cfg.groups.processing.gunw_coherence.landcover_mask.enabled = False
+    status = {
+        'sources': [
+            {
+                'path': 'gunw.h5',
+                'gcov': ['a.h5'],
+                'polarization': 'VV',
+                'filtered': False,
+            }
+        ],
+        'fuzzy': {'VV': True},
+        'landcover_mask': {},
+    }
+    (tmp_path / 'gunw_coherence_usage.json').write_text(json.dumps(status))
+    meta = gc.metadata(cfg, [tile_gcov])
+    assert meta['GUNW_INPUT_PROVIDED'] is True
+    assert meta['GUNW_USED'] is expected
+    assert meta['GUNW_USED'] == meta['GUNW_COHERENCE_USED']
+
+
+@pytest.mark.parametrize(
+    'include,expected',
+    [
+        (
+            True,
+            'OPERA_L3_DSWx-NI_T11SLT_20260101T000000Z_20261215T120000Z_'
+            'NISAR_30_v0.1',
+        ),
+        (False, 'OPERA_L3_DSWx-NI_T11SLT_20260101T000000Z_NISAR_30_v0.1'),
+    ],
+)
 def test_dswx_ni_name_prefix_processing_time(include, expected):
     from dswx_sar.nisar.save_mgrs_tiles_ni import get_dswx_ni_name_prefix
-    assert get_dswx_ni_name_prefix(
-        '11SLT', '20260101T000000Z', '20261215T120000Z', 'NISAR', '30', '0.1',
-        include_processing_time=include) == expected
-
+    prefix = get_dswx_ni_name_prefix(
+        '11SLT',
+        '20260101T000000Z',
+        '20261215T120000Z',
+        'NISAR',
+        '30',
+        '0.1',
+        include_processing_time=include,
+    )
+    assert prefix == expected

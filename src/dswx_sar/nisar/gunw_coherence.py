@@ -4,28 +4,36 @@ All HDF5 reads use the same local/S3 reader as GCOV. Raster operations are
 windowed; neither a full GUNW nor the full GCOV mosaic is held in memory.
 """
 
-from contextlib import ExitStack
 import copy
 import csv
-from datetime import datetime
 import json
 import logging
 import os
+from contextlib import ExitStack
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import numpy as np
 import rasterio
-from scipy.ndimage import uniform_filter
 from rasterio.enums import Resampling
 from rasterio.transform import Affine
 from rasterio.vrt import WarpedVRT
 from rasterio.windows import Window
+from scipy.ndimage import convolve, distance_transform_edt, uniform_filter
+from skimage.restoration import denoise_tv_bregman
 
 from dswx_sar.common.read_h5_s3 import open_h5
+from dswx_sar.nisar.backscatter_coherence_contrast import (
+    iv_enabled,
+    requested,
+)
+
 
 logger = logging.getLogger('dswx_sar')
+
+
 IDENTIFICATION = '/science/LSAR/identification'
 GRIDS = '/science/LSAR/GUNW/grids'
 RAW_SUPPORT_METHODS = ('raw_support', 'raw_support_pooled')
@@ -298,7 +306,6 @@ def clip7_requested(cfg):
 
 
 def _needs_raw_support(cfg):
-    from dswx_sar.nisar.backscatter_coherence_contrast import requested
 
     if requested(cfg) or clip7_requested(cfg):
         return True
@@ -331,8 +338,6 @@ def _mosaic_options(cfg):
     }
     result['filter'] = coherence_filter_options(options)
     result['raw_support'] = _needs_raw_support(cfg)
-    from dswx_sar.nisar.backscatter_coherence_contrast import requested
-
     if requested(cfg):
         iv_cfg = cfg.groups.processing.inundated_vegetation
         result['bcc_polarization'] = (
@@ -470,8 +475,6 @@ def mean_coherence(
     re-estimate. Invalid center phase or insufficient support retains raw
     coherence; the original coherence valid footprint is always preserved.
     """
-    from scipy.ndimage import uniform_filter
-
     if (
         isinstance(window_size, bool)
         or not isinstance(window_size, (int, np.integer))
@@ -533,9 +536,6 @@ def filter_coherence(values, lambda_value=10.0, max_num_iter=250, eps=1e-4):
     Missing samples are temporarily nearest-valid extended, then restored.
     This is an extension approximation, not a masked TV objective.
     """
-    from scipy.ndimage import distance_transform_edt
-    from skimage.restoration import denoise_tv_bregman
-
     for name, value in (('lambda_value', lambda_value), ('eps', eps)):
         if not np.isfinite(value) or value <= 0:
             raise ValueError(f'{name} must be finite and > 0.')
@@ -906,7 +906,6 @@ def _mosaic_native_coherence(
 
 def mosaic(cfg, reference_path, guide_path=None):
     """Resample each GUNW to the exact GCOV mosaic grid, then merge."""
-    from dswx_sar.nisar.backscatter_coherence_contrast import requested
 
     use_bcc = requested(cfg)
     if not (
@@ -1236,8 +1235,6 @@ def coherence_support_mask(coherence, landcover, options):
     Support counts high / valid group samples, while coverage counts valid
     group samples / full window area (including off-image/missing pixels).
     """
-    from scipy.ndimage import convolve
-
     settings = landcover_mask_options(options)
     if settings['method'] not in RAW_SUPPORT_METHODS:
         raise ValueError(
@@ -1505,10 +1502,6 @@ def metadata(cfg, gcov_paths):
         'GUNW_COHERENCE_FILTER_APPLIED': False,
         'GUNW_COHERENCE_RAW_SUPPORT_USED': False,
     }
-    from dswx_sar.nisar.backscatter_coherence_contrast import (
-        requested,
-        iv_enabled,
-    )
 
     iv_method = (
         (
@@ -1519,23 +1512,28 @@ def metadata(cfg, gcov_paths):
         if iv_enabled(cfg)
         else 'disabled'
     )
-
+    # GUNW_INPUT_PROVIDED and GUNW_USED are written for every run, so that
+    # each WTR/BWTR/CONF/DIAG GeoTIFF records whether GUNW was used.
+    # GUNW_USED is True only if GUNW coherence actually changed this tile
+    # (fuzzy, landcover mask or BCC inundated vegetation).
+    gunw_provided = bool(
+        getattr(cfg.groups.input_file_group, 'gunw_file_path', [])
+    )
     # GCOV-only run: do not add GUNW_COHERENCE_* keys to the product metadata.
     if not gunw_provided:
-        return {'IV_METHOD': iv_method,
-                'GUNW_INPUT_PROVIDED': False,
-                'GUNW_USED': False}
+        return {
+            'IV_METHOD': iv_method,
+            'GUNW_INPUT_PROVIDED': False,
+            'GUNW_USED': False,
+        }
     result['IV_METHOD'] = iv_method
-
     result['GUNW_INPUT_PROVIDED'] = True
     result['GUNW_USED'] = False
-
     if not (
         enabled(cfg, 'fuzzy')
         or enabled(cfg, 'landcover_mask')
         or requested(cfg)
     ):
-
         return result
     with open(_status_path(cfg)) as stream:
         status = json.load(stream)
@@ -1568,6 +1566,7 @@ def metadata(cfg, gcov_paths):
     )
     result.update(
         {
+            'GUNW_USED': fuzzy or masking or bcc_used,
             'GUNW_COHERENCE_USED': fuzzy or masking or bcc_used,
             'GUNW_COHERENCE_BCC_IV_USED': bcc_used,
             'GUNW_COHERENCE_FUZZY_USED': fuzzy,
@@ -1597,7 +1596,6 @@ def metadata(cfg, gcov_paths):
             ),
         }
     )
-
     return result
 
 

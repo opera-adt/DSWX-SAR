@@ -206,13 +206,16 @@ class BimodalityMetrics:
 
         best = None
 
-        for attempt_index, p0 in enumerate(p0_list):
-            p0 = np.asarray(p0, dtype=np.float64)
-            p0 = np.clip(p0, lower + 1e-6, upper - 1e-6)
-            p0 = np.round(p0, 12)
+        # Limit BLAS threads once for all attempts: entering
+        # threadpool_limits scans the loaded libraries, which is costly
+        # when it is repeated for every curve_fit call.
+        with threadpool_limits(limits=1):
+            for attempt_index, p0 in enumerate(p0_list):
+                p0 = np.asarray(p0, dtype=np.float64)
+                p0 = np.clip(p0, lower + 1e-6, upper - 1e-6)
+                p0 = np.round(p0, 12)
 
-            try:
-                with threadpool_limits(limits=1):
+                try:
                     params, _ = curve_fit(
                         self.bimodal,
                         x,
@@ -227,87 +230,94 @@ class BimodalityMetrics:
                         x_scale="jac",
                     )
 
-                params = np.asarray(params, dtype=np.float64)
+                    params = np.asarray(params, dtype=np.float64)
 
-                if not np.all(np.isfinite(params)):
-                    continue
+                    if not np.all(np.isfinite(params)):
+                        continue
 
-                # Sort modes by mean.
-                if params[0] > params[3]:
-                    first = params[3:6]
-                    second = params[0:3]
-                else:
-                    first = params[0:3]
-                    second = params[3:6]
+                    # Sort modes by mean.
+                    if params[0] > params[3]:
+                        first = params[3:6]
+                        second = params[0:3]
+                    else:
+                        first = params[0:3]
+                        second = params[3:6]
 
-                m1, s1, a1 = first
-                m2, s2, a2 = second
-                sep = abs(m2 - m1)
+                    m1, s1, a1 = first
+                    m2, s2, a2 = second
+                    sep = abs(m2 - m1)
 
-                # Physical validity guard.
-                fit_valid = (
-                    0.05 <= s1 <= 3.5
-                    and 0.05 <= s2 <= 3.5
-                    and 1e-4 <= a1 <= 0.50
-                    and 1e-4 <= a2 <= 0.50
-                    and sep >= 0.3
-                    and (
-                        self.max_mean_separation is None
-                        or sep <= self.max_mean_separation
+                    # Physical validity guard.
+                    fit_valid = (
+                        0.05 <= s1 <= 3.5
+                        and 0.05 <= s2 <= 3.5
+                        and 1e-4 <= a1 <= 0.50
+                        and 1e-4 <= a2 <= 0.50
+                        and sep >= 0.3
+                        and (
+                            self.max_mean_separation is None
+                            or sep <= self.max_mean_separation
+                        )
                     )
-                )
 
-                if not fit_valid:
+                    if not fit_valid:
+                        self.fit_attempts.append(
+                            {
+                                "attempt": attempt_index,
+                                "status": "invalid_parameters",
+                                "params": params.tolist(),
+                                "separation": float(sep),
+                            }
+                        )
+                        continue
+
+                    residual = y - self.bimodal(x, *params)
+                    rss = float(np.sum(residual ** 2))
                     self.fit_attempts.append(
                         {
                             "attempt": attempt_index,
-                            "status": "invalid_parameters",
+                            "status": "valid_fit",
                             "params": params.tolist(),
-                            "separation": float(sep),
+                            "rss": rss,
+                        }
+                    )
+                    # Canonical score:
+                    # round RSS so tiny platform differences do not change
+                    # the winner.
+                    rss_key = round(rss, 12)
+
+                    # Tie-breaker prefers more balanced, narrower, ordered
+                    # solution.
+                    balance = abs(np.log((a1 + 1e-12) / (a2 + 1e-12)))
+                    width_sum = s1 + s2
+                    sep_key = -sep
+
+                    score = (
+                        rss_key,
+                        round(balance, 6),
+                        round(width_sum, 6),
+                        round(sep_key, 6),
+                    )
+
+                    if best is None or score < best["score"]:
+                        best = {
+                            "params": params,
+                            "first_mode": first,
+                            "second_mode": second,
+                            "rss": rss,
+                            "score": score,
+                        }
+
+                except Exception as e:
+                    self.fit_attempts.append(
+                        {
+                            "attempt": attempt_index,
+                            "status": "exception",
+                            "error": f"{type(e).__name__}: {e}",
+                            "initial_parameters": p0.tolist(),
                         }
                     )
                     continue
-
-                residual = y - self.bimodal(x, *params)
-                rss = float(np.sum(residual ** 2))
-                self.fit_attempts.append(
-                    {
-                        "attempt": attempt_index,
-                        "status": "valid_fit",
-                        "params": params.tolist(),
-                        "rss": rss,
-                    }
-                )
-                # Canonical score:
-                # round RSS so tiny platform differences do not change winner.
-                rss_key = round(rss, 12)
-
-                # Tie-breaker prefers more balanced, narrower, ordered solution.
-                balance = abs(np.log((a1 + 1e-12) / (a2 + 1e-12)))
-                width_sum = s1 + s2
-                sep_key = -sep
-
-                score = (rss_key, round(balance, 6), round(width_sum, 6), round(sep_key, 6))
-
-                if best is None or score < best["score"]:
-                    best = {
-                        "params": params,
-                        "first_mode": first,
-                        "second_mode": second,
-                        "rss": rss,
-                        "score": score,
-                    }
-
-            except Exception as e:
-                self.fit_attempts.append(
-                    {
-                        "attempt": attempt_index,
-                        "status": "exception",
-                        "error": f"{type(e).__name__}: {e}",
-                        "initial_parameters": p0.tolist(),
-                    }
-                )
-                continue
         if best is None:
             raise RuntimeError("All deterministic bimodal curve fits failed.")
 
@@ -640,7 +650,13 @@ class BimodalityMetrics:
                     vd = float(self._valley_depth_between(xs, ys, p1_x, p2_x))
 
                 frac = None
-                if bootstrap and x.size >= 10:
+                kde_ok = (n_peaks >= 2) and (
+                    vd is None or np.isnan(vd) or vd >= valley_depth_thresh
+                )
+                # The bootstrap can only confirm a KDE that already shows
+                # two peaks. If it does not, kde_ok is False whatever the
+                # bootstrap gives, so skip it (it is the costliest step).
+                if bootstrap and x.size >= 10 and kde_ok:
                     cnt = 0
                     for _ in range(bootstrap):
                         xb = rng.choice(x, size=x.size, replace=True)
@@ -654,7 +670,6 @@ class BimodalityMetrics:
                 self.kde_valley_depth = vd
                 self.kde_bootstrap_frac = frac
 
-                kde_ok = (n_peaks >= 2) and (vd is None or np.isnan(vd) or vd >= valley_depth_thresh)
                 boot_ok = (frac is None) or (frac >= bootstrap_frac_thresh)
                 self.kde_ok = bool(kde_ok and boot_ok)
 
@@ -1124,6 +1139,46 @@ def label_water_with_narrow_connections_split(
     return n_labels, labels, stats, None
 
 
+def _component_window(bounds, startline, blocksize):
+    """Return the block-relative window of a component and local bounds.
+
+    This reproduces the clipping done in process_dark_land_component and
+    process_bright_water_component, so that only the component window (not
+    the whole block) is passed to each job.
+
+    Parameters
+    ----------
+    bounds : list
+        [x_start, x_end, y_start, y_end]; y is in full-image lines.
+    startline : int
+        First line of the block in the full image.
+    blocksize : int
+        Number of lines in the block.
+
+    Returns
+    -------
+    rows, cols : slice
+        Window in block coordinates.
+    local_bounds : list
+        Bounds of the window relative to itself, to be used with
+        startline=0 and blocksize=number of window lines.
+    """
+    x_start, x_end, y_start, y_end = bounds
+    y_end = min(y_end, blocksize + startline)
+    y_start = max(y_start, startline)
+    rows = slice(y_start - startline, y_end - startline)
+    cols = slice(x_start, x_end)
+    local_bounds = [0, x_end - x_start, 0, y_end - y_start]
+    return rows, cols, local_bounds
+
+
+def _component_bands(bands_block, pol_ind, rows, cols):
+    """Crop one polarization of the block to the component window."""
+    if bands_block.ndim == 2:
+        bands_block = bands_block[np.newaxis, :, :]
+    return bands_block[pol_ind:pol_ind + 1, rows, cols]
+
+
 def process_dark_land_component(args):
     """
     Process a dark land component and compute bimodality metric.
@@ -1496,18 +1551,20 @@ def remove_false_water_bimodality_parallel(water_mask_path,
             nb_components_water = nb_components_water - 1
             logger.info(f'detected component number : {nb_components_water}')
 
-            # save the water label into file
-            water_label_str = os.path.join(
-                outputdir, f'false_water_label_{pol_str}_{block_iter}.tif')
-            _dswx_sar_util.write_raster_block(
-                water_label_str,
-                output_water,
-                block_param,
-                geotransform=meta_info['geotransform'],
-                projection=meta_info['projection'],
-                datatype='int32',
-                cog_flag=True,
-                scratch_dir=outputdir)
+            # The label raster is not read again; save it only for debugging.
+            if debug_mode:
+                water_label_str = os.path.join(
+                    outputdir,
+                    f'false_water_label_{pol_str}_{block_iter}.tif')
+                _dswx_sar_util.write_raster_block(
+                    water_label_str,
+                    output_water,
+                    block_param,
+                    geotransform=meta_info['geotransform'],
+                    projection=meta_info['projection'],
+                    datatype='int32',
+                    cog_flag=True,
+                    scratch_dir=outputdir)
 
             intensity_block = _dswx_sar_util.get_raster_block(
                 input_dict['intensity'], block_param)
@@ -1569,20 +1626,30 @@ def remove_false_water_bimodality_parallel(water_mask_path,
                         ref_land_portion_output = \
                             np.zeros(nb_components_water)
                     extend_enabled = True
-                    args_list = [(component_data[i][0],
-                                  component_data[i][1],
-                                  component_data[i][2],
-                                  refland_block,
-                                  pol_ind,
-                                  intensity_block,
-                                  output_water,
-                                  thresholds,
-                                  minimum_pixel,
-                                  debug_mode,
-                                  extend_enabled,
-                                  block_param.read_start_line,
-                                  block_param.block_length)
-                                 for i in component_data.keys()]
+                    # Pass only each component's window, not the whole
+                    # block: the job sees the same pixels, and joblib does
+                    # not have to send (or hash) the full block per job.
+                    args_list = []
+                    for i in component_data.keys():
+                        win_rows, win_cols, local_bounds = _component_window(
+                            component_data[i][2],
+                            block_param.read_start_line,
+                            block_param.block_length)
+                        args_list.append((
+                            component_data[i][0],
+                            component_data[i][1],
+                            local_bounds,
+                            refland_block[win_rows, win_cols],
+                            0,
+                            _component_bands(
+                                intensity_block, pol_ind, win_rows, win_cols),
+                            output_water[win_rows, win_cols],
+                            thresholds,
+                            minimum_pixel,
+                            debug_mode,
+                            extend_enabled,
+                            0,
+                            local_bounds[3]))
                     with Parallel(n_jobs=number_workers) as parallel:
                         results = parallel(
                             delayed(process_dark_land_component)(args)
@@ -1745,7 +1812,8 @@ def fill_gap_water_bimodality_parallel(
         outputdir=None,
         input_dict=None,
         number_workers=1,
-        lines_per_block=500):
+        lines_per_block=500,
+        debug_mode=False):
     """Fill gaps in water bodies using bimodality and
     normalized separation metrics in parallel.
 
@@ -1839,17 +1907,19 @@ def fill_gap_water_bimodality_parallel(
             nb_components_water = nb_components_water - 1
             logger.info(f'detected component number : {nb_components_water}')
 
-            water_label_str = os.path.join(
-                outputdir, f'water_label_bright_water_{pol_str}.tif')
-            _dswx_sar_util.write_raster_block(
-                water_label_str,
-                output_water,
-                block_param,
-                geotransform=meta_info['geotransform'],
-                projection=meta_info['projection'],
-                datatype='int32',
-                cog_flag=True,
-                scratch_dir=outputdir)
+            # The label raster is not read again; save it only for debugging.
+            if debug_mode:
+                water_label_str = os.path.join(
+                    outputdir, f'water_label_bright_water_{pol_str}.tif')
+                _dswx_sar_util.write_raster_block(
+                    water_label_str,
+                    output_water,
+                    block_param,
+                    geotransform=meta_info['geotransform'],
+                    projection=meta_info['projection'],
+                    datatype='int32',
+                    cog_flag=True,
+                    scratch_dir=outputdir)
 
             bimodality_set = np.zeros([block_param.block_length, cols],
                                       dtype='byte')
@@ -1897,19 +1967,27 @@ def fill_gap_water_bimodality_parallel(
                     check_output = np.ones(len(sizes),
                                            dtype='byte')
 
-                    args_list = [(
-                        component_data[i][0],
-                        component_data[i][1],
-                        component_data[i][2],
-                        output_water,
-                        landcover_block,
-                        intensity_block,
-                        refland_block,
-                        pol_ind,
-                        threshold,
-                        block_param.read_start_line,
-                        block_param.block_length)
-                        for i in component_data.keys()]
+                    # Pass only each component's window (see
+                    # remove_false_water_bimodality_parallel).
+                    args_list = []
+                    for i in component_data.keys():
+                        win_rows, win_cols, local_bounds = _component_window(
+                            component_data[i][2],
+                            block_param.read_start_line,
+                            block_param.block_length)
+                        args_list.append((
+                            component_data[i][0],
+                            component_data[i][1],
+                            local_bounds,
+                            output_water[win_rows, win_cols],
+                            landcover_block[win_rows, win_cols],
+                            _component_bands(
+                                intensity_block, pol_ind, win_rows, win_cols),
+                            refland_block[win_rows, win_cols],
+                            0,
+                            threshold,
+                            0,
+                            local_bounds[3]))
 
                 with Parallel(n_jobs=number_workers) as parallel:
                     results = parallel(

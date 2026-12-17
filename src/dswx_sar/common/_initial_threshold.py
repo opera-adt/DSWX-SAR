@@ -648,142 +648,148 @@ class TileSelection:
                             )
 
                             if boundary_ok and validnum > num_pixel_max:
-                                # Initially set flag as True
-                                tile_selected_flag = True
-                                tile_metric_record = {
-                                    **(getattr(self, "debug_context", {}) or {}),
-                                    "tile_id": int(ind_subtile),
-                                    "subrun": int(subrun),
-                                    "win_size": int(win_size),
-                                    "coord_local": [
-                                        int(x_start), int(x_end),
-                                        int(y_start), int(y_end)
-                                    ],
-                                    "validnum": int(validnum),
-                                    "water_number_sample_sub": int(water_number_sample_sub),
-                                    "water_area_sublock_flag": bool(water_area_sublock_flag),
-                                    "num_pixel_max": _debug_safe_float(num_pixel_max),
-                                    "intensity_sub": _debug_array_summary(intensity_sub),
-                                    "water_mask_sublock": _debug_array_summary(water_mask_sublock),
-                                    "checked": True,
-                                    "pass_twele": None,
-                                    "pass_chini": None,
-                                    "pass_bimodality": None,
-                                }
-                                ctx = getattr(self, "debug_context", {}) or {}
-                                if ctx.get("block_origin") is not None:
-                                    row0, col0 = ctx["block_origin"]
-                                    tile_metric_record["coord_absolute"] = [
-                                        int(row0 + x_start), int(row0 + x_end),
-                                        int(col0 + y_start), int(col0 + y_end),
-                                    ]
-                                if {'twele', 'combined'}.intersection(
-                                        set(selection_methods)):
-                                    # tile_selected_flag, _, _ = \
-                                    #     self.select_tile_twele(
-                                    #         intensity_sub_gray,
-                                    #         mean_intensity_global)
-                                    # if tile_selected_flag:
-                                    #     selected_tile_twele.append(True)
-                                    # else:
-                                    #     selected_tile_twele.append(False)
+                                debug_metric = getattr(
+                                    self, "debug_tile_metric", False
+                                )
+                                tile_metric_record = None
+                                if debug_metric:
+                                    ctx = getattr(
+                                        self, "debug_context", {}
+                                    ) or {}
+                                    tile_metric_record = {
+                                        **ctx,
+                                        "tile_id": int(ind_subtile),
+                                        "subrun": int(subrun),
+                                        "win_size": int(win_size),
+                                        "coord_local": [
+                                            int(x_start), int(x_end),
+                                            int(y_start), int(y_end)
+                                        ],
+                                        "validnum": int(validnum),
+                                        "water_number_sample_sub": int(
+                                            water_number_sample_sub
+                                        ),
+                                        "water_area_sublock_flag": bool(
+                                            water_area_sublock_flag
+                                        ),
+                                        "num_pixel_max": _debug_safe_float(
+                                            num_pixel_max
+                                        ),
+                                        "intensity_sub": _debug_array_summary(
+                                            intensity_sub
+                                        ),
+                                        "water_mask_sublock":
+                                            _debug_array_summary(
+                                                water_mask_sublock
+                                            ),
+                                        "checked": True,
+                                        "pass_twele": None,
+                                        "pass_chini": None,
+                                        "pass_bimodality": None,
+                                    }
+                                    if ctx.get("block_origin") is not None:
+                                        row0, col0 = ctx["block_origin"]
+                                        tile_metric_record[
+                                            "coord_absolute"
+                                        ] = [
+                                            int(row0 + x_start),
+                                            int(row0 + x_end),
+                                            int(col0 + y_start),
+                                            int(col0 + y_end),
+                                        ]
 
-                                    tile_selected_flag, cvx, rx = self.select_tile_twele(
-                                        intensity_sub_gray,
-                                        mean_intensity_global)
+                                methods = set(selection_methods)
+                                use_twele = bool(
+                                    {'twele', 'combined'} & methods
+                                )
+                                use_chini = bool(
+                                    {'chini', 'combined'} & methods
+                                )
+                                use_bimodality = bool(
+                                    {'bimodality', 'combined'} & methods
+                                )
 
-                                    tile_metric_record["pass_twele"] = bool(tile_selected_flag)
-                                    tile_metric_record["twele_cvx"] = _debug_safe_float(cvx)
-                                    tile_metric_record["twele_rx"] = _debug_safe_float(rx)
+                                # A tile is selected only if every requested
+                                # test passes. Run the tests from the
+                                # cheapest (twele) to the most expensive
+                                # (chini, multi-start Gaussian fits) and stop
+                                # at the first failure. The selected tiles are
+                                # the same as running every test.
+                                pass_twele = False
+                                pass_chini = False
+                                pass_bimodality = False
+                                tile_ok = True
 
-                                    if tile_selected_flag:
-                                        selected_tile_twele.append(True)
+                                if use_twele:
+                                    pass_twele, cvx, rx = \
+                                        self.select_tile_twele(
+                                            intensity_sub_gray,
+                                            mean_intensity_global)
+                                    pass_twele = bool(pass_twele)
+                                    tile_ok = pass_twele
+                                    if debug_metric:
+                                        tile_metric_record.update({
+                                            "pass_twele": pass_twele,
+                                            "twele_cvx":
+                                                _debug_safe_float(cvx),
+                                            "twele_rx":
+                                                _debug_safe_float(rx),
+                                        })
+
+                                bimodality_threshold = \
+                                    self.threshold_bimodality
+                                if use_bimodality and tile_ok:
+                                    if debug_metric:
+                                        _, _, pass_bimodality, metric = \
+                                            self.select_tile_bimodality(
+                                                intensity_sub,
+                                                threshold=bimodality_threshold,
+                                                return_metric=True)
+                                        tile_metric_record.update(metric)
                                     else:
-                                        selected_tile_twele.append(False)
-                                else:
-                                    selected_tile_twele.append(False)
+                                        _, _, pass_bimodality = \
+                                            self.select_tile_bimodality(
+                                                intensity_sub,
+                                                threshold=bimodality_threshold)
+                                    pass_bimodality = bool(pass_bimodality)
+                                    tile_ok = pass_bimodality
+                                    if debug_metric:
+                                        tile_metric_record[
+                                            "pass_bimodality"
+                                        ] = pass_bimodality
 
-                                if {'chini', 'combined'}.intersection(
-                                        set(selection_methods)):
-                                    # Once 'combined' method is selected,
-                                    # the chini test is carried when the
-                                    # 'twele' method passed.
-                                    if (selection_methods in ['combined']) & \
-                                       (not tile_selected_flag):
-
-                                        selected_tile_chini.append(False)
-
-                                    else:
-                                        # tile_selected_flag = \
-                                        #     self.select_tile_chini(
-                                        #         intensity_sub
-                                        #         )
-
-                                        # if tile_selected_flag:
-                                        #     selected_tile_chini.append(True)
-                                        # else:
-                                        #     selected_tile_chini.append(False)
-                                        tile_selected_flag, chini_metric = self.select_tile_chini(
+                                if use_chini and tile_ok:
+                                    # return_metric=True is required: the
+                                    # fit-validity check that can reject the
+                                    # tile only runs on that path.
+                                    pass_chini, metric = \
+                                        self.select_tile_chini(
                                             intensity_sub,
-                                            return_metric=True
-                                        )
+                                            return_metric=True)
+                                    if debug_metric:
+                                        tile_metric_record.update(metric)
+                                    pass_chini = bool(pass_chini)
+                                    if debug_metric:
+                                        tile_metric_record[
+                                            "pass_chini"
+                                        ] = pass_chini
 
-                                        tile_metric_record["pass_chini"] = bool(tile_selected_flag)
-                                        tile_metric_record.update(chini_metric)
+                                selected_tile_twele.append(pass_twele)
+                                selected_tile_chini.append(pass_chini)
+                                selected_tile_bimodality.append(
+                                    pass_bimodality
+                                )
 
-                                        if tile_selected_flag:
-                                            selected_tile_chini.append(True)
-                                        else:
-                                            selected_tile_chini.append(False)
-                                else:
-                                    selected_tile_chini.append(False)
-
-                                if {'bimodality', 'combined'}.intersection(
-                                        set(selection_methods)):
-
-                                    if (selection_methods == 'combined') and \
-                                        not tile_selected_flag:
-
-                                        selected_tile_bimodality.append(False)
-                                    else:
-                                        _, _, tile_bimode_flag, bimodality_metric = self.select_tile_bimodality(
-                                            intensity_sub,
-                                            threshold=self.threshold_bimodality,
-                                            return_metric=True
-                                        )
-
-                                        tile_metric_record["pass_bimodality"] = bool(tile_bimode_flag)
-                                        tile_metric_record.update(bimodality_metric)
-
-                                        if tile_bimode_flag:
-                                            selected_tile_bimodality.append(
-                                                True
-                                                )
-                                        else:
-                                            selected_tile_bimodality.append(
-                                                False
-                                                )
-                                else:
-                                    selected_tile_bimodality.append(False)
-
-                                if getattr(self, "debug_tile_metric", False):
-                                    if "combined" in selection_methods:
-                                        final_pass = (
-                                            bool(tile_metric_record.get("pass_twele")) and
-                                            bool(tile_metric_record.get("pass_chini")) and
-                                            bool(tile_metric_record.get("pass_bimodality"))
-                                        )
-                                    else:
-                                        final_pass = True
-                                        if "twele" in selection_methods:
-                                            final_pass = final_pass and bool(tile_metric_record.get("pass_twele"))
-                                        if "chini" in selection_methods:
-                                            final_pass = final_pass and bool(tile_metric_record.get("pass_chini"))
-                                        if "bimodality" in selection_methods:
-                                            final_pass = final_pass and bool(tile_metric_record.get("pass_bimodality"))
-
-                                    tile_metric_record["passed_final_estimate"] = bool(final_pass)
-
+                                if debug_metric:
+                                    final_pass = (
+                                        (pass_twele or not use_twele)
+                                        and (pass_chini or not use_chini)
+                                        and (pass_bimodality
+                                             or not use_bimodality)
+                                    )
+                                    tile_metric_record[
+                                        "passed_final_estimate"
+                                    ] = bool(final_pass)
                                     _write_tile_metric_record(
                                         getattr(self, "debug_metric_dir", None),
                                         tile_metric_record

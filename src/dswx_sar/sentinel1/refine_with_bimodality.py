@@ -131,7 +131,8 @@ def run(cfg):
             outputdir=outputdir,
             input_dict=input_file_dict,
             number_workers=number_workers,
-            lines_per_block=lines_per_block)
+            lines_per_block=lines_per_block,
+            debug_mode=processing_cfg.debug_mode)
 
     water_tif_str = os.path.join(
         outputdir, f"bimodality_output_binary_{pol_str}.tif")

@@ -491,42 +491,46 @@ def _multiotsu_from_hist_deterministic(intensity_bins, intensity_counts):
 
     total_mean = S[-1]
 
+    n = x.size
+
+    # Score every (i, j) pair at once instead of in a Python double loop.
+    # classes: [0:i], [i+1:j], [j+1:end]; i in [0, n-3], j in [i+1, n-2].
+    # The arithmetic is the same element-wise, so the scores are identical.
+    i_idx = np.arange(n - 2)[:, None]
+    j_idx = np.arange(n - 1)[None, :]
+    w0 = P[i_idx]
+    w1 = P[j_idx] - P[i_idx]
+    w2 = 1.0 - P[j_idx]
+    usable = (j_idx > i_idx) & (w0 > 0) & (w1 > 0) & (w2 > 0)
+    if not np.any(usable):
+        return None
+    with np.errstate(divide='ignore', invalid='ignore'):
+        m0 = S[i_idx] / w0
+        m1 = (S[j_idx] - S[i_idx]) / w1
+        m2 = (S[-1] - S[j_idx]) / w2
+        score = (
+            w0 * (m0 - total_mean) ** 2
+            + w1 * (m1 - total_mean) ** 2
+            + w2 * (m2 - total_mean) ** 2
+        )
+    usable &= np.isfinite(score)
+    if not np.any(usable):
+        return None
+
+    # Deterministic tie rule of the original loop: scanning (i, j) in order,
+    # a pair replaces the current best only if its score is higher by more
+    # than 1e-15. The winner is always within 1e-15 of the maximum, so the
+    # same scan over the near-maximum pairs gives the same winner.
+    max_score = np.max(score[usable])
+    near_i, near_j = np.nonzero(usable & (score > max_score - 1e-12))
     best_score = -np.inf
     best_i = None
     best_j = None
-
-    n = x.size
-
-    # classes: [0:i], [i+1:j], [j+1:end]
-    for i in range(0, n - 2):
-        w0 = P[i]
-        if w0 <= 0:
-            continue
-
-        m0 = S[i] / w0
-
-        for j in range(i + 1, n - 1):
-            w1 = P[j] - P[i]
-            w2 = 1.0 - P[j]
-
-            if w1 <= 0 or w2 <= 0:
-                continue
-
-            m1 = (S[j] - S[i]) / w1
-            m2 = (S[-1] - S[j]) / w2
-
-            score = (
-                w0 * (m0 - total_mean) ** 2
-                + w1 * (m1 - total_mean) ** 2
-                + w2 * (m2 - total_mean) ** 2
-            )
-
-            # Deterministic tie rule:
-            # if scores are extremely close, choose the lower thresholds.
-            if score > best_score + 1e-15:
-                best_score = score
-                best_i = i
-                best_j = j
+    for i, j in zip(near_i, near_j):
+        if score[i, j] > best_score + 1e-15:
+            best_score = score[i, j]
+            best_i = int(i)
+            best_j = int(j)
 
     if best_i is None or best_j is None:
         return None
